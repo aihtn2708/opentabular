@@ -51,7 +51,7 @@ class Engine:
     def translate(self, sql: str) -> str:
         if self.dialect == "duckdb":
             return sql
-        from .dialects import transpile
+        from opentabular.engine.transpile import transpile
 
         return transpile(sql, self.dialect)
 
@@ -101,7 +101,7 @@ class _DbApiEngine(Engine):
         try:
             cur.execute(sql)
             return [d[0] for d in cur.description], [tuple(r) for r in cur.fetchall()]
-        except Exception as e:  # noqa: BLE001 - any driver error becomes one clear message
+        except Exception as e:
             raise ConnectionError_(f"the {self.dialect} query failed: {e}") from None
         finally:
             cur.close()

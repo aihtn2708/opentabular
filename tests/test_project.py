@@ -4,14 +4,14 @@ from click.testing import CliRunner
 
 from opentabular import Project
 from opentabular.cli import main
-from opentabular.testing import run_tests
+from opentabular.metric_tests import run_tests
 
 EXAMPLE = "examples/sales"
 
 
 def test_validate_reports_unsupported_and_errors(sales, tmp_path):
     issues = sales.validate(check_sources=True)
-    assert [(i.level, i.where) for i in issues] == [("unsupported", "[Top Product Names]")]
+    assert [(i.level, i.where) for i in issues] == [("unsupported", "[Previous Product Sales]")]
 
     (tmp_path / "m.tmdl").write_text(
         "table T\n"
@@ -107,9 +107,9 @@ def test_sql_can_be_translated_for_other_databases(sales):
     pytest = __import__("pytest")
     pytest.importorskip("sqlglot")
     from opentabular import Query
-    from opentabular.dialects import DIALECTS, DialectError, transpile
+    from opentabular.engine.transpile import DIALECTS, DialectError, transpile
 
-    names = [m.name for m in sales.model.all_measures() if m.name != "Top Product Names"]
+    names = [m.name for m in sales.model.all_measures() if m.name != "Previous Product Sales"]
     sql = sales.compile(Query(names, ["'Date'[Year Month]", "Product[Category]"])).sql
     assert transpile(sql, "duckdb") == sql
     for dialect in DIALECTS[1:]:

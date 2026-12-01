@@ -1,5 +1,8 @@
 # Deploying a test instance
 
+This page is about free hosts for trying OpenTabular. To run it for a team on your
+own servers, see [SELF-HOSTING.md](SELF-HOSTING.md).
+
 `otab serve` is one Python process with DuckDB inside. It needs a host that runs
 a container or a Python process, so serverless edge platforms (Cloudflare Workers
 or Pages) cannot run it as is.
@@ -9,9 +12,8 @@ sign-in. There are two ways to provide it:
 
 - **A shared password:** set `OTAB_PASSWORD`. Every visitor signs in as `otab`
   with that password and sees all rows. Fine for the bundled example data.
-- **Personal accounts:** list `security.users` in `opentabular.yml` with hashes
-  from `otab hash-password`. Each person sees the rows their roles allow. See
-  the Security section of the README.
+- **Personal accounts:** `otab user add <name> --role <role>`. Each person sees the
+  rows their roles allow. See [People and access](SELF-HOSTING.md#people-and-access).
 
 ## Option 1: Render free web service (hosted, no cost)
 
@@ -28,8 +30,14 @@ Free services sleep after 15 minutes without traffic, so the first request
 afterwards takes about a minute. The example data is read-only CSV inside the
 image, so nothing is lost when the service restarts.
 
-To serve your own project, replace `examples/sales` in the `Dockerfile` with your
-project folder.
+The image starts with an empty project; `render.yaml` sets `OTAB_EXAMPLE=sales`
+to fill it with the example on each start.
+
+The free service's disk is reset on every restart and deploy. Files uploaded on the
+Data page, measures edited there and dashboards built there are lost then. On this
+option, treat the browser as a place to try things: add data and edit the model in
+your repository (`otab add-data`, or Option 2 below, where files stay on your computer)
+and push, so the next deploy carries them.
 
 ## Option 2: Cloudflare Quick Tunnel (from your computer, no cost)
 
@@ -41,7 +49,8 @@ cloudflared tunnel --url http://localhost:7979
 ```
 
 `cloudflared` prints a temporary `trycloudflare.com` URL that works while both
-commands run. To admit only named people, add
+commands run. Everything people add through the browser (data, measures,
+dashboards) is written to the project folder on your computer, ready to commit. To admit only named people, add
 `--allowed-mail 'you@example.com,colleague@example.com'` to the tunnel command;
 visitors then confirm a one-time code sent to their email.
 

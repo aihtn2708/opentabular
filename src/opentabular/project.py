@@ -20,14 +20,20 @@ from typing import Any
 
 import yaml
 
-from .compiler import CompileError, CompiledQuery, OutputColumn, Query, QueryCompiler, UnsupportedError
-from .lineage import measure_lineage, used_by
-from .model import Measure, Model, Table
-from .security import Identity, SecurityError, row_filters
-from .tmdl import load_model
-
-from .connections import FILE_READERS as _FILE_READERS
-from .connections import ConnectionError_, Engine, open_engine
+from opentabular.engine import (
+    CompiledQuery,
+    CompileError,
+    OutputColumn,
+    Query,
+    QueryCompiler,
+    UnsupportedError,
+)
+from opentabular.engine.connections import FILE_READERS as _FILE_READERS
+from opentabular.engine.connections import ConnectionError_, Engine, open_engine
+from opentabular.engine.lineage import measure_lineage, used_by
+from opentabular.model import Measure, Model, Table
+from opentabular.model.tmdl import load_model
+from opentabular.security import Identity, SecurityError, hidden_objects, row_filters
 
 CONFIG_NAME = "opentabular.yml"
 
@@ -63,7 +69,7 @@ class Project:
 
     # -- loading ---------------------------------------------------------
     @classmethod
-    def load(cls, path: str | Path = ".") -> "Project":
+    def load(cls, path: str | Path = ".") -> Project:
         path = Path(path)
         if path.is_file() and path.suffix in (".yml", ".yaml"):
             cfg_file, root = path, path.parent
@@ -78,6 +84,19 @@ class Project:
         config = yaml.safe_load(cfg_file.read_text(encoding="utf-8")) or {}
         if not isinstance(config, dict):
             raise ProjectError(f"{cfg_file}: expected a mapping at the top level")
+        security = config.get("security")
+        if isinstance(security, dict) and security.get("users_file"):
+            # People and password hashes kept apart from the model, out of git.
+            users_path = root / str(security["users_file"])
+            users: list = []
+            if users_path.is_file():
+                data = yaml.safe_load(users_path.read_text(encoding="utf-8")) or []
+                users = data.get("users", []) if isinstance(data, dict) else data
+                if not isinstance(users, list):
+                    raise ProjectError(f"{users_path}: expected a list of users")
+            if security.get("users"):
+                raise ProjectError(f"{cfg_file}: list users either in security.users or in users_file, not both")
+            config = {**config, "security": {**security, "users": users}}
         model = load_model(root / str(config.get("model", "definition")))
         return cls(root=root, model=model, config=config)
 
@@ -150,6 +169,7 @@ class Project:
         return QueryCompiler(
             self.model, self.relation_for, allow_adhoc_measures=allow_adhoc_measures,
             row_filters=filters, user=identity.name if identity else None,
+            hidden=hidden_objects(self.model, identity),
         )
 
     def compile(self, query: Query, allow_adhoc_measures: bool = False,
@@ -166,8 +186,8 @@ class Project:
                 identity: Identity | None = None) -> Result:
         """Run a DAX query (EVALUATE ...). Columns are named as Power BI names
         them: Table[Column] for columns, [Name] for measures."""
-        from .dax import ast as A
-        from .dax.query import DaxQueryError, parse_dax_query
+        from opentabular.dax import ast as A
+        from opentabular.dax.query import DaxQueryError, parse_dax_query
 
         try:
             dq = parse_dax_query(text)
@@ -209,15 +229,24 @@ class Project:
         ]
         compiler = self.compiler()
         for role in self.model.roles.values():
-            for table, dax in role.table_filters.items():
+            for filtered, dax in role.table_filters.items():
                 try:
-                    QueryCompiler(self.model, self.relation_for, row_filters={table: dax}, user="someone")
+                    QueryCompiler(self.model, self.relation_for, row_filters={filtered: dax}, user="someone")
                 except (UnsupportedError, CompileError) as e:
                     level = "unsupported" if isinstance(e, UnsupportedError) else "error"
                     issues.append(Issue(level, f"role '{role.name}'", str(e)))
-                except Exception as e:  # noqa: BLE001 - unknown table and the like
+                except Exception as e:
                     issues.append(Issue("error", f"role '{role.name}'", str(e)))
+        sample = next((m for m in self.model.all_measures() if not m.is_hidden), None)
         for table in self.model.tables.values():
+            if table.is_calc_group and sample is not None:
+                for item in table.calc_items or []:
+                    try:
+                        compiler.check_calc_item(table, item, sample)
+                    except UnsupportedError as e:
+                        issues.append(Issue("unsupported", f"'{table.name}' item '{item.name}'", str(e)))
+                    except CompileError as e:
+                        issues.append(Issue("error", f"'{table.name}' item '{item.name}'", str(e)))
             for col in table.columns.values():
                 if col.expression is None:
                     continue
@@ -240,16 +269,24 @@ class Project:
                     issues.append(Issue(
                         "info", where, "no description (/// comment); AI clients rely on descriptions"
                     ))
+        from opentabular.selfservice import dashboards
+
+        found, broken = dashboards.load_all(self.root)
+        issues += [Issue("error", "dashboard", e) for e in broken]
+        for dash in found:
+            issues += [Issue("error", "dashboard", e) for e in dashboards.check(self, dash)]
         if check_sources:
             engine = self.engine()
             for table in self.model.tables.values():
+                if table.is_calc_group:
+                    continue
                 cols = [c for c in table.columns.values() if c.expression is None]
                 if not cols:
                     continue
                 rel = self.relation_for(table)
                 try:
                     have = engine.columns(rel)
-                except Exception as e:  # noqa: BLE001 - surface any driver error
+                except Exception as e:
                     issues.append(Issue("error", f"'{table.name}'", f"cannot read {rel}: {e}"))
                     continue
                 for c in cols:
@@ -261,26 +298,55 @@ class Project:
         return issues
 
     # -- catalogue -------------------------------------------------------
-    def describe(self, include_hidden: bool = False, include_dax: bool = True) -> dict:
+    def _can_see(self, identity: Identity | None):
+        """A test for object-level security: can this viewer see a table,
+        a column, or a measure (whose lineage must avoid hidden objects)?"""
+        tables, cols = hidden_objects(self.model, identity)
+
+        def table_ok(name: str) -> bool:
+            return name.casefold() not in tables
+
+        def column_ok(table: str, column: str) -> bool:
+            return table_ok(table) and (table.casefold(), column.casefold()) not in cols
+
+        def measure_ok(m: Measure) -> bool:
+            if not tables and not cols:
+                return True
+            lin = measure_lineage(self.model, m)
+            if not all(table_ok(t) for t in lin["tables"]):
+                return False
+            for ref in lin["columns"]:
+                t, _, c = ref[1:-1].partition("'[")
+                if not column_ok(t, c):
+                    return False
+            return True
+
+        return table_ok, column_ok, measure_ok
+
+    def describe(self, include_hidden: bool = False, include_dax: bool = True,
+                 identity: Identity | None = None) -> dict:
         """A JSON-serialisable description of the model, meant for people and
-        for AI clients choosing measures and dimensions."""
+        for AI clients choosing measures and dimensions. With `identity`,
+        objects hidden from that viewer are left out."""
+        table_ok, column_ok, measure_ok = self._can_see(identity)
         tables = []
         for t in self.model.tables.values():
-            if t.is_hidden and not include_hidden:
+            if (t.is_hidden and not include_hidden) or not table_ok(t.name):
                 continue
             tables.append({
                 "name": t.name,
                 "description": t.description,
+                **({"calculation_items": [i.name for i in t.calc_items or []]} if t.is_calc_group else {}),
                 "columns": [
                     {"ref": f"'{t.name}'[{c.name}]", "name": c.name, "type": c.data_type,
                      "description": c.description}
                     for c in t.columns.values()
-                    if include_hidden or not c.is_hidden
+                    if (include_hidden or not c.is_hidden) and column_ok(t.name, c.name)
                 ],
             })
         measures = []
         for m in self.model.all_measures():
-            if m.is_hidden and not include_hidden:
+            if (m.is_hidden and not include_hidden) or not measure_ok(m):
                 continue
             entry = {"name": m.name, "table": m.table, "description": m.description,
                      "format": m.format_string, "folder": m.display_folder,
@@ -317,20 +383,21 @@ class Project:
         info["used_by"] = used_by(self.model, measure)
         return info
 
-    def explain(self, name: str) -> dict | None:
+    def explain(self, name: str, identity: Identity | None = None) -> dict | None:
         m = self.model.find_measure(name.strip().strip("[]"))
-        if m is None:
+        if m is None or not self._can_see(identity)[2](m):
             return None
         return {"name": m.name, "table": m.table, "description": m.description,
                 "format": m.format_string, "folder": m.display_folder, "owner": m.owner,
                 "trust": m.trust, "dax": m.expression, "lineage": self.lineage(m)}
 
-    def search(self, text: str, limit: int = 20) -> list[dict]:
+    def search(self, text: str, limit: int = 20, identity: Identity | None = None) -> list[dict]:
         """Find measures and columns by words in their name, description or
         folder. Every word must match somewhere; name matches rank first."""
         words = [w for w in text.casefold().split() if w]
         if not words:
             return []
+        _table_ok, column_ok, measure_ok = self._can_see(identity)
         hits: list[tuple[int, dict]] = []
 
         def score(name: str, *others: str | None) -> int:
@@ -347,7 +414,7 @@ class Project:
             return total
 
         for m in self.model.all_measures():
-            if m.is_hidden:
+            if m.is_hidden or not measure_ok(m):
                 continue
             s = score(m.name, m.description, m.display_folder)
             if s:
@@ -357,7 +424,7 @@ class Project:
             if t.is_hidden:
                 continue
             for c in t.columns.values():
-                if c.is_hidden:
+                if c.is_hidden or not column_ok(t.name, c.name):
                     continue
                 s = score(c.name, c.description, t.name)
                 if s:

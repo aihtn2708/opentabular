@@ -1,0 +1,20 @@
+# HTTPS in front of OpenTabular.
+#
+# OTAB_DOMAIN=bi.example.com    public name: Caddy gets a Let's Encrypt certificate
+#                               (ports 80 and 443 must be reachable from the internet)
+# OTAB_DOMAIN=bi.corp.internal  with OTAB_TLS="tls internal": Caddy's own certificate authority,
+#                               for internal networks (install its root on the clients)
+# OTAB_DOMAIN=:80               plain HTTP, only behind another proxy that does HTTPS
+
+{$OTAB_DOMAIN} {
+	{$OTAB_TLS}
+	encode zstd gzip
+	request_body {
+		max_size {$OTAB_MAX_UPLOAD_MB:200}MB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	reverse_proxy opentabular:7979
+}

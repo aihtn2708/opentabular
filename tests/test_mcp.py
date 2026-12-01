@@ -3,8 +3,12 @@ import json
 
 import pytest
 
-from opentabular.mcp_server import (
-    build_server, describe_model_tool, explain_measure_tool, query_tool, search_model_tool,
+from opentabular.server.mcp import (
+    build_server,
+    describe_model_tool,
+    explain_measure_tool,
+    query_tool,
+    search_model_tool,
 )
 
 pytest.importorskip("mcp")
