@@ -86,6 +86,21 @@ class VarBlock(Node):
     body: Node
 
 
+@dataclass(frozen=True)
+class InSet(Node):
+    """Compiler-made row predicate: the row is among the rows of a set
+    computed elsewhere (the query block `source`).
+
+    `targets` pairs a column of the row with a column of the set. `keys` pairs
+    a group-by column of the query with a column of the set: the set was
+    computed once per value of those columns, so a row is matched against the
+    set rows of its own cell."""
+
+    source: str
+    targets: tuple[tuple[ColumnRef, str], ...]
+    keys: tuple[tuple[ColumnRef, str], ...] = ()
+
+
 def walk(node: Node):
     """Yield `node` and every node beneath it."""
     yield node
@@ -104,3 +119,6 @@ def walk(node: Node):
         for _, e in node.vars:
             yield from walk(e)
         yield from walk(node.body)
+    elif isinstance(node, InSet):
+        for ref, _ in node.targets + node.keys:
+            yield ref

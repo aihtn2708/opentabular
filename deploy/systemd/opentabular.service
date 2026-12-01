@@ -1,0 +1,38 @@
+# OpenTabular as a system service, without containers. Installed by install.sh.
+#   systemctl status opentabular      journalctl -u opentabular -f
+[Unit]
+Description=OpenTabular semantic layer and self-service BI
+Documentation=https://github.com/aihtn2708/opentabular/blob/main/SELF-HOSTING.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=opentabular
+Group=opentabular
+EnvironmentFile=/etc/opentabular/opentabular.env
+WorkingDirectory=/srv/opentabular
+ExecStart=/opt/opentabular/bin/otab serve
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+# The service may write only to the project folder.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/srv/opentabular
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

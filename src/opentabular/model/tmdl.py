@@ -18,7 +18,15 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .model import Column, Measure, Model, Relationship, Role, Table
+from opentabular.model import (
+    CalcItem,
+    Column,
+    Measure,
+    Model,
+    Relationship,
+    Role,
+    Table,
+)
 
 
 class TmdlError(Exception):
@@ -36,11 +44,11 @@ class Node:
     name: str | None = None
     expr: str | None = None  # default property / expression after `=`
     props: dict[str, object] = field(default_factory=dict)
-    children: list["Node"] = field(default_factory=list)
+    children: list[Node] = field(default_factory=list)
     description: str | None = None
     line: int = 0
 
-    def child(self, type_: str) -> "Node | None":
+    def child(self, type_: str) -> Node | None:
         for c in self.children:
             if c.type.lower() == type_.lower():
                 return c
@@ -340,7 +348,7 @@ def _split_column_ref(ref: str) -> tuple[str, str]:
 
 
 _IGNORED_TABLE_CHILDREN = {"annotation", "changedproperty", "extendedproperty", "variation"}
-_UNSUPPORTED_TABLE_CHILDREN = {"calculationgroup", "calculationitem"}
+_UNSUPPORTED_TABLE_CHILDREN: set[str] = set()
 _UNSUPPORTED_TOP = {"function", "perspective"}
 
 
@@ -376,8 +384,15 @@ def build_model(nodes: list[Node], file: str | None = None) -> Model:
         elif kind == "role":
             role = model.roles.setdefault((n.name or "").casefold(), Role(n.name or ""))
             for c in n.children:
-                if c.type.lower() == "tablepermission" and c.name and c.expr:
-                    role.table_filters[c.name] = c.expr
+                if c.type.lower() == "tablepermission" and c.name:
+                    if c.expr:
+                        role.table_filters[c.name] = c.expr
+                    if str(c.prop("metadataPermission", "")).lower() == "none":
+                        role.hidden_tables.append(c.name)
+                    for cp in c.children:
+                        if cp.type.lower() == "columnpermission" and cp.name \
+                                and str(cp.prop("metadataPermission", "")).lower() == "none":
+                            role.hidden_columns.append((c.name, cp.name))
                 elif c.type.lower() == "member" and c.name:
                     role.members.append(c.name)
         elif kind in _UNSUPPORTED_TOP:
@@ -436,6 +451,17 @@ def _add_table(model: Model, n: Node) -> None:
                 table.partition_source = str(c.prop("source"))
                 if table.partition_kind == "calculated":
                     model.unsupported.append(f"calculated table '{name}'")
+        elif kind == "calculationgroup":
+            items = []
+            for k, item in enumerate(i for i in c.children if i.type.lower() == "calculationitem"):
+                if not item.expr:
+                    raise TmdlError(f"calculation item '{item.name}' in '{name}' has no expression", None, item.line)
+                ordinal = item.prop("ordinal")
+                items.append(CalcItem(item.name or "", item.expr,
+                                      int(ordinal) if ordinal not in (None, "") else k, item.description))
+            table.calc_items = sorted(items, key=lambda i: i.ordinal)
+            precedence = c.prop("precedence")
+            table.calc_precedence = int(precedence) if precedence not in (None, "") else 0
         elif kind in _UNSUPPORTED_TABLE_CHILDREN:
             model.unsupported.append(f"{c.type} in table '{name}'")
         elif kind in _IGNORED_TABLE_CHILDREN or kind in {"hierarchy"}:

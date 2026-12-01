@@ -44,6 +44,7 @@ table Sales
 \tmeasure Shipped = CALCULATE([Total], USERELATIONSHIP(Sales[ShipDate], 'Date'[Date]))
 \tmeasure Rank = RANKX(ALL(Product[Name]), [Total])
 \tmeasure 'Amount Sum' = SUM(Sales[Amount])
+\tmeasure Goal = SUM(Target[Goal])
 
 \tcolumn SaleDate
 \t\tdataType: dateTime
@@ -98,6 +99,49 @@ table Date
 \t\tdataType: int64
 \t\tsourceColumn: m
 
+/// Calculation group: each item rewrites whatever measure is shown.
+table 'Time Calc'
+
+\tcalculationGroup
+\t\tprecedence: 1
+
+\t\tcalculationItem Current = SELECTEDMEASURE()
+\t\t\tordinal: 0
+
+\t\tcalculationItem PY = CALCULATE(SELECTEDMEASURE(), SAMEPERIODLASTYEAR('Date'[Date]))
+\t\t\tordinal: 1
+
+\t\tcalculationItem YTD =
+\t\t\t\tCALCULATE(SELECTEDMEASURE(), DATESYTD('Date'[Date]))
+\t\t\tordinal: 2
+
+\t\tcalculationItem Double = SELECTEDMEASURE() * 2
+\t\t\tordinal: 3
+
+\t\tcalculationItem Weighted = IF(SELECTEDMEASURENAME() = "Qty", SELECTEDMEASURE() * 10, SELECTEDMEASURE())
+\t\t\tordinal: 4
+
+\tcolumn Item
+\t\tdataType: string
+\t\tsourceColumn: Name
+\t\tsortByColumn: Ordinal
+
+\tcolumn Ordinal
+\t\tdataType: int64
+\t\tsourceColumn: Ordinal
+
+\tpartition 'Time Calc' = calculationGroup
+
+/// Sales goals per channel. Not related to any table (for TREATAS).
+table Target
+
+\tcolumn Channel
+\t\tdataType: string
+\t\tsourceColumn: channel
+\tcolumn Goal
+\t\tdataType: double
+\t\tsourceColumn: goal
+
 relationship r1
 \tfromColumn: Sales.ProductKey
 \ttoColumn: Product.ProductKey
@@ -131,6 +175,17 @@ role 'By User'
 \tmodelPermission: read
 
 \ttablePermission Product = Product[Name] = USERNAME()
+
+role 'No Price'
+\tmodelPermission: read
+
+\ttablePermission Sales
+
+\t\tcolumnPermission Price
+\t\t\tmetadataPermission: none
+
+\ttablePermission Target
+\t\tmetadataPermission: none
 """
 
 SALES_CSV = """sale_date,product_key,qty,price,channel,ship_date
@@ -159,6 +214,7 @@ def tiny(tmp_path_factory) -> Project:
     (root / "definition" / "model.tmdl").write_text(TINY_TMDL)
     (root / "sales.csv").write_text(SALES_CSV)
     (root / "product.csv").write_text(PRODUCT_CSV)
+    (root / "target.csv").write_text("channel,goal\nOnline,1000\nPhone,200\nStore,400\n")
     import datetime as dt
 
     lines = ["d,y,m"]
@@ -169,7 +225,7 @@ def tiny(tmp_path_factory) -> Project:
     (root / "date.csv").write_text("\n".join(lines) + "\n")
     (root / "opentabular.yml").write_text(
         "model: definition\n"
-        "sources:\n  Sales: sales.csv\n  Product: product.csv\n  Date: date.csv\n"
+        "sources:\n  Sales: sales.csv\n  Product: product.csv\n  Date: date.csv\n  Target: target.csv\n"
     )
     return Project.load(root)
 

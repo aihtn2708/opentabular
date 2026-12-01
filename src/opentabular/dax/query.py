@@ -34,6 +34,12 @@ class DaxQueryError(Exception):
     pass
 
 
+
+def _name(node: A.Node) -> str:
+    """The text of a "Name" argument; callers have checked that it is a string."""
+    assert isinstance(node, A.Str)
+    return node.value
+
 def _kw(p: Parser, word: str) -> bool:
     return p.tok.kind == "IDENT" and p.tok.text.upper() == word
 
@@ -100,8 +106,8 @@ def _table(node: A.Node, q: DaxQuery) -> None:
     name, args = node.name, list(node.args)
     if name == "SUMMARIZECOLUMNS":
         i = 0
-        while i < len(args) and isinstance(args[i], A.ColumnRef):
-            q.group_by.append(args[i])
+        while i < len(args) and isinstance(col := args[i], A.ColumnRef):
+            q.group_by.append(col)
             i += 1
         while i < len(args) and not isinstance(args[i], A.Str):
             q.filters.append(_filter(args[i]))
@@ -109,13 +115,13 @@ def _table(node: A.Node, q: DaxQuery) -> None:
         rest = args[i:]
         if len(rest) % 2 or not all(isinstance(rest[k], A.Str) for k in range(0, len(rest), 2)):
             raise DaxQueryError('SUMMARIZECOLUMNS expects "Name", <expression> pairs after columns and filters')
-        q.measures += [(rest[k].value, rest[k + 1]) for k in range(0, len(rest), 2)]
+        q.measures += [(_name(rest[k]), rest[k + 1]) for k in range(0, len(rest), 2)]
         if not q.group_by and not q.measures:
             raise DaxQueryError("SUMMARIZECOLUMNS needs at least one column or measure")
     elif name == "ROW":
         if not args or len(args) % 2 or not all(isinstance(args[k], A.Str) for k in range(0, len(args), 2)):
             raise DaxQueryError('ROW expects "Name", <expression> pairs')
-        q.measures += [(args[k].value, args[k + 1]) for k in range(0, len(args), 2)]
+        q.measures += [(_name(args[k]), args[k + 1]) for k in range(0, len(args), 2)]
     elif name in ("VALUES", "DISTINCT") and len(args) == 1 and isinstance(args[0], A.ColumnRef):
         q.group_by.append(args[0])
     elif name == "TOPN" and len(args) in (3, 4):

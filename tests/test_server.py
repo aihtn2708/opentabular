@@ -76,7 +76,7 @@ def test_errors_are_json_and_ad_hoc_is_off_by_default(served):
     base, _ = served
     status, data = post(base + "/api/query", {"measures": ["Mine = SUM(Sales[Quantity])"]})
     assert status == 400 and "ad-hoc measures are disabled" in data["error"]
-    status, data = post(base + "/api/query", {"measures": ["Top Product Names"]})
+    status, data = post(base + "/api/query", {"measures": ["Previous Product Sales"]})
     assert status == 400 and data["kind"] == "UnsupportedError"
     status, data = post(base + "/api/query", {"measures": ["Total Sales"], "limit": "many"})
     assert status == 400 and data["kind"] == "request"
@@ -146,3 +146,11 @@ def test_serve_refuses_a_public_address_without_a_password():
     r = CliRunner().invoke(main, ["serve", "-p", str(ROOT / "examples" / "sales"), "--host", "0.0.0.0"],
                            env={"OTAB_PASSWORD": ""})
     assert r.exit_code != 0 and "without a password" in r.output
+
+
+def test_row_limits():
+    """People get up to 5,000 rows over HTTP; AI clients, which read every row, get 1,000."""
+    from opentabular.server import api, app, mcp
+
+    assert api.MAX_ROWS == app.MAX_ROWS == 5000
+    assert mcp.MAX_ROWS == 1000
