@@ -49,6 +49,7 @@ address are slowed down with 429 answers.
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime as dt
 import hmac
 import json
@@ -77,10 +78,9 @@ from opentabular.selfservice.editing import (
     save_measure,
     save_upload,
 )
-from opentabular.server.api import run_dax, run_query
+from opentabular.server.api import MAX_ROWS, jsonable, run_dax, run_query
 from opentabular.server.auth import SignInGuard
 from opentabular.server.holder import ProjectHolder
-from opentabular.server.mcp import MAX_ROWS, _jsonable
 
 # Files shared by the built-in pages.
 _STATIC = {"base.css": "text/css; charset=utf-8", "ui.js": "text/javascript; charset=utf-8"}
@@ -148,10 +148,8 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
             scheme, _, token = (self.headers.get("Authorization") or "").partition(" ")
             name = secret = ""
             if scheme.lower() == "basic":
-                try:
+                with contextlib.suppress(ValueError, UnicodeDecodeError):
                     name, _, secret = base64.b64decode(token.strip()).decode().partition(":")
-                except (ValueError, UnicodeDecodeError):
-                    pass
             for u in users:
                 if u.name.casefold() == name.casefold() and guard.verify(name, secret, u.password_hash):
                     self.identity = Identity(u.name, u.roles, u.admin, u.editor)
@@ -205,7 +203,7 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                 self._json({"error": f"bad request: {e}", "kind": "request"}, 400)
 
         # -- routes ------------------------------------------------------
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             url = urlparse(self.path)
             path = unquote(url.path)
             if path == "/healthz":  # for the host's health check; reveals nothing
@@ -229,7 +227,7 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                 column = (parse_qs(url.query).get("column") or [""])[0]
                 who = self.identity
                 return self._guarded(lambda p: {"column": column, "values": [
-                    _jsonable(v) for v in dashboards.values(p, column, who)]})
+                    jsonable(v) for v in dashboards.values(p, column, who)]})
             if path in ("/data", "/data/"):
                 return self._send(200, _asset("data.html"), "text/html; charset=utf-8")
             if path == "/api/data":
@@ -335,7 +333,7 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                     tiles = dashboards.run(p, dashboards.load(p.root, slug), filters, who, MAX_ROWS)
                     for t in tiles:
                         if "rows" in t:
-                            t["rows"] = [[_jsonable(v) for v in r] for r in t["rows"]]
+                            t["rows"] = [[jsonable(v) for v in r] for r in t["rows"]]
                     return {"tiles": tiles}
                 return self._guarded(run)
             if not self._may_edit():
@@ -345,8 +343,10 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                 return {**out, "commit": sha} if sha else out
 
             if action == "delete":
-                return self._guarded(lambda p: committed(
-                    (dashboards.delete(p.root, slug), {"deleted": slug})[1], p, f"Delete dashboard {slug}"))
+                def delete(p: Project) -> dict:
+                    dashboards.delete(p.root, slug)
+                    return committed({"deleted": slug}, p, f"Delete dashboard {slug}")
+                return self._guarded(delete)
             if action:
                 return self._json({"error": "not found"}, 404)
             spec, original = body.get("dashboard"), body.get("original")
@@ -368,7 +368,7 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                 else self.headers.get("Host")
             return urlparse(origin).netloc.casefold() == (host or "").casefold()
 
-        def do_POST(self) -> None:  # noqa: N802
+        def do_POST(self) -> None:
             if not self._same_origin():
                 return self._json({"error": "requests from another site are refused", "kind": "forbidden"}, 403)
             if not self._authorised():
@@ -398,7 +398,7 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                     text, plan = asking.plan_question(p, str(body.get("question") or ""), who, cat=cat)
                     with holder.lock:
                         out = asking.answer(p, text, plan, who, MAX_ROWS)
-                    out["rows"] = [[_jsonable(v) for v in r] for r in out["rows"]]
+                    out["rows"] = [[jsonable(v) for v in r] for r in out["rows"]]
                     return out
                 return self._guarded(answer, locked=False)
             handler = run_dax if route == "/api/dax" else run_query
@@ -410,13 +410,19 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
 def make_server(project_path: str | Path, host: str = "127.0.0.1", port: int = 7979,
                 allow_adhoc: bool = False, user: str = "otab", password: str | None = None,
                 preview: Identity | None = None, access_log: bool = False, trust_proxy: bool = False,
-                allowed_origins: tuple[str, ...] = ()) -> ThreadingHTTPServer:
+                allowed_origins: tuple[str, ...] = ()) -> Server:
     holder = ProjectHolder(project_path)
     holder.project.connect()
     load_users(holder.project.config, holder.project.model)  # fail early on a bad user list
-    server = ThreadingHTTPServer(
+    server = Server(
         (host, port), make_handler(holder, allow_adhoc, user, password, preview, access_log, trust_proxy,
                                    tuple(allowed_origins)))
-    server.daemon_threads = True
-    server.holder = holder  # type: ignore[attr-defined]
+    server.holder = holder
     return server
+
+
+class Server(ThreadingHTTPServer):
+    """The HTTP server, with the project it serves."""
+
+    daemon_threads = True
+    holder: ProjectHolder

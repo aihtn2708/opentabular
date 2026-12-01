@@ -12,7 +12,7 @@ Packages:
 
 __version__ = "0.6.0"
 
-from opentabular.engine import (  # noqa: E402
+from opentabular.engine import (
     SUPPORTED_FUNCTIONS,
     CompiledQuery,
     CompileError,
@@ -21,13 +21,29 @@ from opentabular.engine import (  # noqa: E402
     UnsupportedError,
     compile_query,
 )
-from opentabular.model import Column, Measure, Model, ModelError, Relationship, Table  # noqa: E402
-from opentabular.model.tmdl import TmdlError, load_model, parse_tmdl  # noqa: E402
-from opentabular.project import Project, ProjectError, Result  # noqa: E402
+from opentabular.model import Column, Measure, Model, ModelError, Relationship, Table
+from opentabular.model.tmdl import TmdlError, load_model, parse_tmdl
+from opentabular.project import Project, ProjectError, Result
 
 __all__ = [
-    "Column", "CompileError", "CompiledQuery", "Measure", "Model", "ModelError", "Project",
-    "ProjectError", "Query", "QueryCompiler", "Relationship", "Result", "SUPPORTED_FUNCTIONS",
-    "Table", "TmdlError", "UnsupportedError", "compile_query", "load_model", "parse_tmdl",
+    "SUPPORTED_FUNCTIONS",
+    "Column",
+    "CompileError",
+    "CompiledQuery",
+    "Measure",
+    "Model",
+    "ModelError",
+    "Project",
+    "ProjectError",
+    "Query",
+    "QueryCompiler",
+    "Relationship",
+    "Result",
+    "Table",
+    "TmdlError",
+    "UnsupportedError",
     "__version__",
+    "compile_query",
+    "load_model",
+    "parse_tmdl",
 ]

@@ -150,7 +150,7 @@ def test_partial_table_declarations_merge():
 def test_errors_carry_line_numbers():
     with pytest.raises(TmdlError, match=r"x\.tmdl:3"):
         parse_tmdl("table T\n\tcolumn A\n\t\t\t\tdataType: int64\n", "x.tmdl")
-    with pytest.raises(TmdlError, match="Table.Column"):
+    with pytest.raises(TmdlError, match=r"Table\.Column"):
         build_model(parse_tmdl("relationship r\n\tfromColumn: Sales\n\ttoColumn: P.K\n"))
 
 

@@ -9,8 +9,9 @@ Turned on in opentabular.yml (or with OTAB_GIT_COMMIT=1):
 The project folder must be inside a git repository. Each commit holds the
 files under definition/, dashboards/, data/ and opentabular.yml as they are
 after the change; .gitignore decides what is left out (large data files, for
-example). users.yml, with the password hashes, is never part of a commit. The author is the person who made the change, from their `email`
-in security.users when given; the committer is the server.
+example). users.yml, with the password hashes, is never part of a commit.
+The author is the person who made the change, from their `email` in
+security.users when given; the committer is the server.
 
 A failed commit or push never undoes the change: it is logged, and the files
 stay changed on disk for the next commit to pick up.
@@ -77,7 +78,8 @@ def record(root: Path, config: dict, identity, message: str) -> str | None:
             return None  # nothing to commit
         name, email = _author(identity, (config.get("security") or {}).get("users") or [])
         env = {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email}
-        if not _git(root, "config", "user.name").stdout.strip() or not _git(root, "config", "user.email").stdout.strip():
+        has_identity = all(_git(root, "config", key).stdout.strip() for key in ("user.name", "user.email"))
+        if not has_identity:
             env.update({"GIT_COMMITTER_NAME": "OpenTabular server",
                         "GIT_COMMITTER_EMAIL": "server@opentabular.invalid"})
         done = _git(root, "commit", "-q", "-m", message, "--", *paths, env=env)

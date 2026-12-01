@@ -18,6 +18,8 @@ from opentabular.model import CalcItem, Measure, Table
 class CalcGroupsMixin:
     """Part of QueryCompiler; see opentabular.engine.compiler."""
 
+    query_filters: tuple[Filter, ...]
+
     # -- calculation groups ----------------------------------------------
     def _is_calc_filter(self, f: Filter) -> bool:
         return bool(f.tables) and all(self.model.table(t).is_calc_group for t in f.tables)

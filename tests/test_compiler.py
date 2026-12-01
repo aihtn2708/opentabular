@@ -104,7 +104,7 @@ def test_all_removes_filters_for_share_of_total(tiny):
 
 
 def test_blank_is_zero_in_subtraction(tiny):
-    rows = dict(((y, m), v) for y, m, v in run(tiny, ["Not Online"], ["'Date'[Year]", "'Date'[MonthNo]"]))
+    rows = {(y, m): v for y, m, v in run(tiny, ["Not Online"], ["'Date'[Year]", "'Date'[MonthNo]"])}
     assert rows[(2023, 2)] == 300      # 350 total - 50 online
     assert rows[(2023, 7)] == 100      # 100 total - BLANK online
     assert rows[(2023, 1)] == 0        # 200 total - 200 online
@@ -122,20 +122,20 @@ def test_variable_is_evaluated_where_it_is_defined(tiny):
 def test_same_period_last_year(tiny):
     rows = run(tiny, ["Total", "LY", "YoY %"], ["'Date'[Year]"])
     assert rows == [(2023, 650, None, None), (2024, 1050, 650, pytest.approx(400 / 650))]
-    by_month = dict(((y, m), v) for y, m, v in run(tiny, ["LY"], ["'Date'[Year]", "'Date'[MonthNo]"]))
+    by_month = {(y, m): v for y, m, v in run(tiny, ["LY"], ["'Date'[Year]", "'Date'[MonthNo]"])}
     assert by_month == {(2024, 1): 200, (2024, 2): 350, (2024, 7): 100}
     assert one(tiny, "LY", ["'Date'[Year] = 2024"]) == 650
 
 
 def test_dateadd_previous_month(tiny):
-    by_month = dict(((y, m), v) for y, m, v in run(tiny, ["Prev Month"], ["'Date'[Year]", "'Date'[MonthNo]"]))
+    by_month = {(y, m): v for y, m, v in run(tiny, ["Prev Month"], ["'Date'[Year]", "'Date'[MonthNo]"])}
     assert by_month[(2023, 2)] == 200
     assert by_month[(2024, 3)] == 700
     assert (2023, 1) not in by_month
 
 
 def test_year_to_date(tiny):
-    by_month = dict(((y, m), v) for y, m, v in run(tiny, ["YTD"], ["'Date'[Year]", "'Date'[MonthNo]"]))
+    by_month = {(y, m): v for y, m, v in run(tiny, ["YTD"], ["'Date'[Year]", "'Date'[MonthNo]"])}
     assert [by_month[(2023, m)] for m in (1, 2, 3, 6, 7, 12)] == [200, 550, 550, 550, 650, 650]
     assert [by_month[(2024, m)] for m in (1, 2, 7, 8, 12)] == [300, 1000, 1000, 1050, 1050]
     assert one(tiny, "YTD") == 1050                 # last date in the calendar is in 2024
@@ -143,7 +143,7 @@ def test_year_to_date(tiny):
 
 
 def test_year_to_date_last_year(tiny):
-    by_month = dict(((y, m), v) for y, m, v in run(tiny, ["YTD LY"], ["'Date'[Year]", "'Date'[MonthNo]"]))
+    by_month = {(y, m): v for y, m, v in run(tiny, ["YTD LY"], ["'Date'[Year]", "'Date'[MonthNo]"])}
     assert by_month[(2024, 1)] == 200
     assert by_month[(2024, 2)] == 550               # anchor 2024-02-29 shifts to 2023-02-28
     assert by_month[(2024, 12)] == 650
@@ -151,7 +151,7 @@ def test_year_to_date_last_year(tiny):
 
 
 def test_rolling_window_and_running_total(tiny):
-    rolling = dict(((y, m), v) for y, m, v in run(tiny, ["Rolling 3M"], ["'Date'[Year]", "'Date'[MonthNo]"]))
+    rolling = {(y, m): v for y, m, v in run(tiny, ["Rolling 3M"], ["'Date'[Year]", "'Date'[MonthNo]"])}
     assert rolling[(2023, 3)] == 550                # Jan + Feb 2023
     assert rolling[(2024, 2)] == 1000               # 2023-11-30 .. 2024-02-29
     assert rolling[(2024, 4)] == 700                # Feb 2024 only
@@ -282,7 +282,7 @@ def test_selectedvalue_hasonevalue_and_isinscope(tiny):
 def test_userelationship_switches_the_date_used(tiny):
     # Shipped amounts by month: 2023 Jan 200, Feb 50, Mar 300, Jul 100; 2024 Jan 300, Feb 100, Mar 600, Aug 50.
     assert one(tiny, "Shipped") == 1700
-    by_month = dict(((y, m), v) for y, m, v in run(tiny, ["Shipped"], ["'Date'[Year]", "'Date'[MonthNo]"]))
+    by_month = {(y, m): v for y, m, v in run(tiny, ["Shipped"], ["'Date'[Year]", "'Date'[MonthNo]"])}
     assert by_month == {(2023, 1): 200, (2023, 2): 50, (2023, 3): 300, (2023, 7): 100,
                         (2024, 1): 300, (2024, 2): 100, (2024, 3): 600, (2024, 8): 50}
     # Ordered and shipped side by side use different joins in one query.
@@ -312,16 +312,16 @@ def test_calculated_columns_in_aggregations_grouping_and_filters(tiny):
 # -- whole previous, next and parallel periods ------------------------------
 
 def test_previous_next_and_parallel_periods(tiny):
-    prev = dict(((y, m), v) for y, m, v in run(
-        tiny, ["P = CALCULATE([Total], PREVIOUSMONTH('Date'[Date]))"], ["'Date'[Year]", "'Date'[MonthNo]"]))
+    prev = {(y, m): v for y, m, v in run(
+        tiny, ["P = CALCULATE([Total], PREVIOUSMONTH('Date'[Date]))"], ["'Date'[Year]", "'Date'[MonthNo]"])}
     assert prev == {(2023, 2): 200, (2023, 3): 350, (2023, 8): 100, (2024, 2): 300, (2024, 3): 700, (2024, 9): 50}
-    nxt = dict(((y, m), v) for y, m, v in run(
-        tiny, ["N = CALCULATE([Total], NEXTMONTH('Date'[Date]))"], ["'Date'[Year]", "'Date'[MonthNo]"]))
+    nxt = {(y, m): v for y, m, v in run(
+        tiny, ["N = CALCULATE([Total], NEXTMONTH('Date'[Date]))"], ["'Date'[Year]", "'Date'[MonthNo]"])}
     assert nxt[(2023, 1)] == 350 and nxt[(2023, 12)] == 300
     assert run(tiny, ["P = CALCULATE([Total], PREVIOUSYEAR('Date'[Date]))"], ["'Date'[Year]"]) == [(2024, 650)]
     # A whole year back from February 2024 is all of 2023, unlike SAMEPERIODLASTYEAR (350).
-    par = dict(((y, m), v) for y, m, v in run(
-        tiny, ["P = CALCULATE([Total], PARALLELPERIOD('Date'[Date], -1, YEAR))"], ["'Date'[Year]", "'Date'[MonthNo]"]))
+    par = {(y, m): v for y, m, v in run(
+        tiny, ["P = CALCULATE([Total], PARALLELPERIOD('Date'[Date], -1, YEAR))"], ["'Date'[Year]", "'Date'[MonthNo]"])}
     assert par[(2024, 2)] == 650 and par[(2024, 11)] == 650 and (2023, 2) not in par
 
 

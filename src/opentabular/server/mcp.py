@@ -10,15 +10,14 @@ Run with:  otab mcp --project path/to/project
 """
 from __future__ import annotations
 
-import datetime as dt
-from decimal import Decimal
 from typing import Any
 
 from opentabular.engine import CompileError, Query
 from opentabular.project import Project
 from opentabular.security import Identity
+from opentabular.server.api import jsonable
 
-MAX_ROWS = 1000
+MAX_ROWS = 1000  # fewer than over HTTP: AI clients read every row
 
 INSTRUCTIONS = (
     "This server exposes a governed semantic model. Call describe_model first to see the "
@@ -28,13 +27,6 @@ INSTRUCTIONS = (
     "can cite its definition with explain_measure."
 )
 
-
-def _jsonable(v: Any) -> Any:
-    if isinstance(v, Decimal):
-        return float(v)
-    if isinstance(v, (dt.date, dt.datetime, dt.time)):
-        return v.isoformat()
-    return v
 
 
 def describe_model_tool(project: Project, identity: Identity | None = None) -> dict:
@@ -69,7 +61,7 @@ def query_tool(
     rows = result.rows[:limit]
     return {
         "columns": result.columns,
-        "rows": [[_jsonable(v) for v in r] for r in rows],
+        "rows": [[jsonable(v) for v in r] for r in rows],
         "truncated": len(result.rows) > limit,
         "measures": [
             {"name": c.name, "trust": c.trust, "owner": c.owner, "format": c.format_string}
@@ -80,10 +72,11 @@ def query_tool(
 
 
 def build_server(project: Project, identity: Identity | None = None):
+    _Server: Any
     try:  # mcp >= 2
         from mcp.server.mcpserver import MCPServer as _Server
     except ImportError:  # mcp 1.x
-        from mcp.server.fastmcp import FastMCP as _Server
+        from mcp.server.fastmcp import FastMCP as _Server  # type: ignore[attr-defined,no-redef]
 
     server = _Server(f"opentabular: {project.model.name}", instructions=INSTRUCTIONS)
 

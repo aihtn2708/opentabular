@@ -199,6 +199,7 @@ class LeavesMixin:
             conds = [self.d.null_safe_eq(f'"{alias}"."{col}"', self._row_sql(ref)) for ref, col in fs.targets]
             for ref, col in fs.keys:
                 i = self._group_index(ref)
+                assert i is not None, "a set's keys are grouped columns"
                 if i not in leaf.via:  # the cell's value of this column is known: match it
                     conds.append(self.d.null_safe_eq(f'"{alias}"."{col}"', group_expr[i]))
                 elif via_expr[i] != f'"{alias}"."{col}"':  # a second set keyed on the same column

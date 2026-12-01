@@ -75,7 +75,7 @@ def run_test(project: Project, spec: dict, file: str) -> Outcome:
         if spec.get("roles") or spec.get("user"):  # run the test as a restricted viewer
             identity = Identity(spec.get("user"), list(spec.get("roles") or []))
         result = project.run(_query_from(spec.get("query") or {}), identity=identity)
-    except Exception as e:  # noqa: BLE001 - any failure fails the test
+    except Exception as e:
         return Outcome(name, file, False, f"query failed: {e}")
     expect = spec.get("expect") or {}
     tol = float(expect.get("tolerance", 1e-6))

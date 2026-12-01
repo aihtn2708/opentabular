@@ -3,6 +3,7 @@ compiler's parts share."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 from opentabular.dax import ast as A
 
@@ -28,9 +29,9 @@ class Query:
     order_by  output column names, optionally followed by " desc"
     """
 
-    measures: list[object] = field(default_factory=list)  # names, or (name, parsed DAX)
+    measures: list[Any] = field(default_factory=list)  # names, or (name, parsed DAX)
     group_by: list[str] = field(default_factory=list)
-    filters: list[object] = field(default_factory=list)  # DAX text, dicts, or parsed DAX
+    filters: list[Any] = field(default_factory=list)  # DAX text, dicts, or parsed DAX
     order_by: list[str] = field(default_factory=list)
     limit: int | None = None
     # Measures defined by the query itself (DEFINE MEASURE): (table, name, parsed DAX).
@@ -135,8 +136,8 @@ class _Var:
     # Where an aggregated variable was defined, so that an inner query can
     # evaluate it again for each of its cells.
     node: A.Node | None = None
-    ctx: "Ctx | None" = None
-    env: "dict[str, _Var] | None" = None
+    ctx: Ctx | None = None
+    env: dict[str, _Var] | None = None
 
 
 _SIMPLE_AGG = {

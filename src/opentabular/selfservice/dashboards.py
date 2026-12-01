@@ -197,7 +197,7 @@ def check(project, dash: Dashboard) -> list[str]:
     return problems
 
 
-def save(project, slug: str, spec: dict, original: str | None = None) -> Dashboard:
+def save(project, slug: str, spec: object, original: str | None = None) -> Dashboard:
     """Write a dashboard after checking that every tile compiles."""
     dash = parse(slug, spec)
     problems = check(project, dash)

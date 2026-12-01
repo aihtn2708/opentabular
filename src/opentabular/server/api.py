@@ -13,7 +13,7 @@ from opentabular.security import Identity
 MAX_ROWS = 5000
 
 
-def _jsonable(v: Any) -> Any:
+def jsonable(v: Any) -> Any:
     if isinstance(v, Decimal):
         return float(v)
     if isinstance(v, (dt.date, dt.datetime, dt.time)):
@@ -45,7 +45,7 @@ def run_query(project: Project, body: dict, allow_adhoc: bool, identity: Identit
              "trust": c.trust, "owner": c.owner}
             for c in result.meta
         ],
-        "rows": [[_jsonable(v) for v in r] for r in result.rows[:limit]],
+        "rows": [[jsonable(v) for v in r] for r in result.rows[:limit]],
         "truncated": len(result.rows) > limit,
         "sql": result.sql,
         "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
@@ -64,6 +64,6 @@ def run_dax(project: Project, body: dict, allow_adhoc: bool, identity: Identity 
     results = []
     for item in queries:
         result = project.run_dax(str(item["query"]), allow_adhoc, identity)
-        rows = [dict(zip(result.columns, (_jsonable(v) for v in r))) for r in result.rows[:MAX_ROWS]]
+        rows = [dict(zip(result.columns, (jsonable(v) for v in r))) for r in result.rows[:MAX_ROWS]]
         results.append({"tables": [{"rows": rows}], "sql": result.sql})
     return {"results": results}

@@ -2,7 +2,7 @@
 and the pure scalar operators and functions."""
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 from opentabular.dax import ast as A
 from opentabular.engine.common import (
@@ -192,7 +192,7 @@ class RowExpressionsMixin:
             pairs, default = rest, "NULL"
             if len(rest) % 2 == 1:
                 pairs, default = rest[:-1], rest[-1]
-            if isinstance(subject, A.Bool) and subject.value or (
+            if (isinstance(subject, A.Bool) and subject.value) or (
                 isinstance(subject, A.Call) and subject.name == "TRUE"
             ):
                 whens = " ".join(f"WHEN {pairs[i]} THEN {pairs[i + 1]}" for i in range(0, len(pairs), 2))

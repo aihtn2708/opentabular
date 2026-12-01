@@ -25,8 +25,8 @@ fewer keys, "percent of total" style measures fall out of the join naturally.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
-from typing import Callable
 
 from opentabular.dax import DaxSyntaxError, parse_dax
 from opentabular.dax import ast as A
@@ -100,6 +100,7 @@ class QueryCompiler(
         self._calc: dict[ColKey, A.Node] = {}
         self._calc_stack: list[ColKey] = []
         self.security: dict[str, A.Node] = {}
+        self.query_filters: tuple[Filter, ...] = ()  # set by compile()
         self._trusted = 1
         for table, dax in (row_filters or {}).items():
             t = self.model.table(table)
@@ -110,7 +111,7 @@ class QueryCompiler(
             self.security[_k(t.name)] = node
         self._trusted = 0
 
-    def _child(self) -> "QueryCompiler":
+    def _child(self) -> QueryCompiler:
         """A compiler for an inner query, sharing this one's configuration."""
         sub = QueryCompiler(self.model, self.relation_for, self.d, self.allow_adhoc)
         sub._parsed, sub._calc, sub._seq = self._parsed, self._calc, self._seq
@@ -120,7 +121,7 @@ class QueryCompiler(
         sub.leaves = {}
         return sub
 
-    def _register(self, leaf: "Leaf | NestedLeaf | TableLeaf") -> str:
+    def _register(self, leaf: Leaf | NestedLeaf | TableLeaf) -> str:
         """Name a query block (a CTE), reusing the name of an identical one."""
         if leaf not in self.leaves:
             self.leaves[leaf] = f"l{self._seq[0]}"
@@ -147,8 +148,8 @@ class QueryCompiler(
         self.defined = {}
         if query.defines and not self.allow_adhoc:
             raise CompileError("DEFINE MEASURE is an ad-hoc measure (ad-hoc measures are disabled for this interface)")
-        for table, name, node in query.defines:
-            self.defined[_k(name)] = Measure(name, table, "(defined in the query)")
+        for home, name, node in query.defines:
+            self.defined[_k(name)] = Measure(name, home, "(defined in the query)")
             self._parsed[_k(name)] = node  # type: ignore[assignment]
         plain = [f for f in query.filters if not isinstance(f, A.Node)]
         self.query_filters = tuple(self._parse_query_filter(f) for f in plain)

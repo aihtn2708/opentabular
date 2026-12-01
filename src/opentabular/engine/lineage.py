@@ -31,6 +31,7 @@ def measure_lineage(model: Model, measure: Measure) -> dict:
     def add_column(table: str, column: str) -> None:
         t = model.table(table)
         c = t.column(column)
+        assert c is not None, "callers check that the column exists"
         add(columns, f"'{t.name}'[{c.name}]")
         add(tables, t.name)
 
@@ -61,8 +62,8 @@ def measure_lineage(model: Model, measure: Measure) -> dict:
         elif isinstance(node, A.ColumnRef):
             if model.has_table(node.table) and model.table(node.table).column(node.column) is not None:
                 add_column(node.table, node.column)
-            elif model.find_measure(node.column) is not None:
-                reference_measure(model.find_measure(node.column), depth)
+            elif (measure := model.find_measure(node.column)) is not None:
+                reference_measure(measure, depth)
             else:
                 add(unresolved, f"'{node.table}'[{node.column}]")
         elif isinstance(node, (A.NameRef, A.TableRef)):
@@ -72,7 +73,8 @@ def measure_lineage(model: Model, measure: Measure) -> dict:
             inner = row_table
             if node.name in _ROW_FUNCS and node.args:
                 first = node.args[0]
-                while isinstance(first, A.Call) and first.args and first.name in ("FILTER", "ALL", "VALUES", "DISTINCT"):
+                while (isinstance(first, A.Call) and first.args
+                       and first.name in ("FILTER", "ALL", "VALUES", "DISTINCT")):
                     first = first.args[0]
                 if isinstance(first, (A.NameRef, A.TableRef)) and model.has_table(first.name):
                     inner = first.name

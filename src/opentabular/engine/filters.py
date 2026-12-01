@@ -134,15 +134,15 @@ class FilterContextMixin:
                     return
                 if name == "USERELATIONSHIP":
                     self._arity(arg, 2)
-                    ends = [self._resolve_colref(a) if isinstance(a, A.ColumnRef) else None for a in arg.args]
-                    if not all(isinstance(e, Column) for e in ends):
+                    first, second = (self._resolve_colref(a) if isinstance(a, A.ColumnRef) else None
+                                     for a in arg.args)
+                    if not isinstance(first, Column) or not isinstance(second, Column):
                         raise CompileError("USERELATIONSHIP expects two columns")
-                    rel = self.model.find_relationship(
-                        (ends[0].table, ends[0].name), (ends[1].table, ends[1].name))
+                    rel = self.model.find_relationship((first.table, first.name), (second.table, second.name))
                     if rel is None:
                         raise CompileError(
-                            f"no relationship between '{ends[0].table}'[{ends[0].name}] and "
-                            f"'{ends[1].table}'[{ends[1].name}]"
+                            f"no relationship between '{first.table}'[{first.name}] and "
+                            f"'{second.table}'[{second.name}]"
                         )
                     userel.add(rel.name)
                     return
@@ -172,13 +172,14 @@ class FilterContextMixin:
                     if len(arg.args) < 2:
                         raise CompileError("TREATAS expects a table expression and one or more columns")
                     targets = [self._resolve_colref(a) if isinstance(a, A.ColumnRef) else None for a in arg.args[1:]]
-                    if not all(isinstance(t, Column) for t in targets):
+                    columns = [t for t in targets if isinstance(t, Column)]
+                    if len(columns) != len(targets):
                         raise CompileError("TREATAS expects columns after the table expression")
-                    if isinstance(arg.args[0], A.SetLiteral) and len(targets) == 1:
-                        add_bool(A.Binary("IN", A.ColumnRef(targets[0].table, targets[0].name), arg.args[0]), override)
+                    if isinstance(arg.args[0], A.SetLiteral) and len(columns) == 1:
+                        add_bool(A.Binary("IN", A.ColumnRef(columns[0].table, columns[0].name), arg.args[0]), override)
                         return
                     adds.append(self._set_filter(arg.args[0], ctx, env, stack, override, rm_cols, rm_tables,
-                                                 targets=targets))
+                                                 targets=columns))
                     return
                 if name == "FILTER":
                     self._arity(arg, 2)
@@ -225,11 +226,10 @@ class FilterContextMixin:
         new = self._remove(ctx, frozenset(rm_tables), frozenset(rm_cols), rm_all, frozenset(keep))
         for spec in selected:
             new = self._selected(new, *spec)
-        if new.time_ops and new.time_col is not None:
-            if any(new.time_col[0] in f.tables for f in adds):
-                raise UnsupportedError(
-                    "a filter on the date table inside time intelligence is not supported yet"
-                )
+        if new.time_ops and new.time_col is not None and any(new.time_col[0] in f.tables for f in adds):
+            raise UnsupportedError(
+                "a filter on the date table inside time intelligence is not supported yet"
+            )
         calc_adds = [] if query_level else [f for f in adds if self._is_calc_filter(f)]
         if calc_adds:
             tables = {t for f in calc_adds for t in f.tables}

@@ -5,7 +5,7 @@ import sys
 
 import click
 
-from opentabular.cli.base import load_project, print_table, main, project_option
+from opentabular.cli.base import load_project, main, print_table, project_option
 
 
 @main.group()

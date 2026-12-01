@@ -55,16 +55,16 @@ class IteratorsMixin:
             return out or None
 
         if node.name in ("VALUES", "DISTINCT") and len(node.args) == 1:
-            cols = columns(node.args)
-            return (cols, None, ctx) if cols else None
+            listed = columns(node.args)
+            return (listed, None, ctx) if listed else None
         if node.name in ("ALL", "ALLSELECTED") and node.args:
-            cols = columns(node.args)
-            if not cols:
+            listed = columns(node.args)
+            if not listed:
                 return None
-            keys = frozenset((_k(c.table), _k(c.name)) for c in cols)
+            keys = frozenset((_k(c.table), _k(c.name)) for c in listed)
             if node.name == "ALLSELECTED":
-                return cols, None, self._selected(ctx, frozenset(), keys, False)
-            return cols, None, self._remove(ctx, columns=keys)
+                return listed, None, self._selected(ctx, frozenset(), keys, False)
+            return listed, None, self._remove(ctx, columns=keys)
         if node.name == "CROSSJOIN" and len(node.args) >= 2:
             cols_all: list[Column] = []
             cond_all: A.Node | None = None
@@ -79,14 +79,14 @@ class IteratorsMixin:
             return cols_all, cond_all, ctx
         if node.name == "SUMMARIZE" and len(node.args) >= 2:
             table = self._table_of(node.args[0])
-            cols = columns(node.args[1:])
-            if table is None or not cols:
+            listed = columns(node.args[1:])
+            if table is None or not listed:
                 return None
             # Only combinations that exist in the table are iterated.
             exists = A.Binary(
                 ">", A.Call("CALCULATE", (A.Call("COUNTROWS", (A.TableRef(table.name),)),)), A.Num("0")
             )
-            return cols, exists, ctx
+            return listed, exists, ctx
         return None
 
     def _needs_transition(self, node: A.Node) -> bool:
@@ -106,8 +106,9 @@ class IteratorsMixin:
         """Turn [Column] into Table[Column] and drop RELATED, for a row of `table`."""
         q = lambda n: self._qualify(n, table)  # noqa: E731
         if isinstance(node, A.BareRef):
-            if self._find_measure(node.name) is None and table.column(node.name) is not None:
-                return A.ColumnRef(table.name, table.column(node.name).name)
+            col = table.column(node.name)
+            if self._find_measure(node.name) is None and col is not None:
+                return A.ColumnRef(table.name, col.name)
             return node
         if isinstance(node, A.Call):
             if node.name == "RELATED" and len(node.args) == 1:
@@ -282,7 +283,7 @@ class IteratorsMixin:
         sql = ("WITH " + ",\n".join(ctes) + "\n" if ctes else "") + "SELECT " + ", ".join(select)
         return sql + "\n" + "\n".join(from_), ctx.group, positions
 
-    def _import_vars(self, exprs: list[A.Node], env: dict[str, _Var], outer: "QueryCompiler",
+    def _import_vars(self, exprs: list[A.Node], env: dict[str, _Var], outer: QueryCompiler,
                      outer_ctx: Ctx, stack: tuple[str, ...]) -> dict[str, _Var]:
         """The variables an inner query (this compiler) can use. A variable
         that holds an aggregated value is evaluated again inside the inner

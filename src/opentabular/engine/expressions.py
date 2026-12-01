@@ -126,9 +126,10 @@ class MeasureExpressionsMixin:
                 col = self._resolve_colref(node.args[0])
                 if isinstance(col, Column) and self.model.table(col.table).is_calc_group:
                     table = self.model.table(col.table)
-                    active = ctx.calc is not None and ctx.calc[0] == _k(table.name)
+                    shown = ctx.calc[1] if ctx.calc is not None and ctx.calc[0] == _k(table.name) else None
+                    active = shown is not None
                     if name == "SELECTEDVALUE":
-                        item = next((i for i in table.calc_items or [] if active and i.name == ctx.calc[1]), None)
+                        item = next((i for i in table.calc_items or [] if i.name == shown), None)
                         value = table.calc_value(col, item) if item is not None else None
                         if value is None:
                             return rec(node.args[1]) if len(node.args) == 2 else "NULL"
@@ -209,9 +210,8 @@ class MeasureExpressionsMixin:
                 var = env.get(_k(n.name))
                 if var is None or var.ast is None:
                     return False
-            elif isinstance(n, (A.ColumnRef, A.BareRef, A.TableRef, A.VarBlock)):
-                return False
-            elif isinstance(n, A.Call) and n.name in _AGG_FUNCS | _TIME_FUNCS | {"RELATED"}:
+            elif isinstance(n, (A.ColumnRef, A.BareRef, A.TableRef, A.VarBlock)) or (
+                    isinstance(n, A.Call) and n.name in _AGG_FUNCS | _TIME_FUNCS | {"RELATED"}):
                 return False
         return True
 

@@ -146,3 +146,11 @@ def test_serve_refuses_a_public_address_without_a_password():
     r = CliRunner().invoke(main, ["serve", "-p", str(ROOT / "examples" / "sales"), "--host", "0.0.0.0"],
                            env={"OTAB_PASSWORD": ""})
     assert r.exit_code != 0 and "without a password" in r.output
+
+
+def test_row_limits():
+    """People get up to 5,000 rows over HTTP; AI clients, which read every row, get 1,000."""
+    from opentabular.server import api, app, mcp
+
+    assert api.MAX_ROWS == app.MAX_ROWS == 5000
+    assert mcp.MAX_ROWS == 1000

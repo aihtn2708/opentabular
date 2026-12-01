@@ -8,13 +8,13 @@ from pathlib import Path
 import click
 
 from opentabular.cli.base import (
+    build_query,
     identity_from,
     load_project,
-    build_query,
-    print_table,
-    with_query_options,
     main,
+    print_table,
     project_option,
+    with_query_options,
 )
 from opentabular.engine import CompileError
 from opentabular.project import ProjectError
