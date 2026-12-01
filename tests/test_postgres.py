@@ -37,6 +37,8 @@ def to_postgres(project: Project, schema: str, tmp_path_factory) -> Project:
         pg.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
         pg.execute(f'CREATE SCHEMA "{schema}"')
         for table in project.model.tables.values():
+            if table.is_calc_group:
+                continue
             file = project.root / config["sources"][table.name]
             name = table.entity_name or table.name
             rel = duckdb.sql(f"SELECT * FROM read_csv_auto('{file}')")
@@ -133,6 +135,9 @@ def test_filters_ad_hoc_measures_and_security_match(tiny, pg_tiny):
         Query(["X = CLOSINGBALANCEMONTH([Total], 'Date'[Date])", "Y = CALCULATE([Total], STARTOFMONTH('Date'[Date]))",
                "F = FIRSTDATE('Date'[Date])", "E = ENDOFMONTH('Date'[Date])", "S = STARTOFQUARTER('Date'[Date])"],
               ["'Date'[Year]", "'Date'[MonthNo]"]),
+        Query(["Total", "Qty", "X = [Total] + [Qty]"], ["'Date'[Year]", "'Time Calc'[Item]"]),
+        Query(["Total"], ["'Time Calc'[Ordinal]"]),
+        Query(["YoY %"], ["'Date'[Year]"], ["'Time Calc'[Item] = \"Double\""]),
     ]
     for q in cases:
         assert_same(tiny, pg_tiny, q)

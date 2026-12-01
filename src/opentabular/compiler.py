@@ -30,7 +30,7 @@ from typing import Callable
 
 from .dax import ast as A
 from .dax import DaxSyntaxError, parse_dax
-from .model import Column, Measure, Model, ModelError, Table
+from .model import CalcItem, Column, Measure, Model, ModelError, Table
 
 
 class CompileError(Exception):
@@ -152,6 +152,8 @@ class Ctx:
     rowctx: bool = False
     # Names of inactive relationships switched on by USERELATIONSHIP.
     userel: frozenset[str] = frozenset()
+    # The calculation item in effect: (calculation group table key, item name).
+    calc: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -209,6 +211,7 @@ _ITER_AGG = {"SUMX": "SUM", "AVERAGEX": "AVG", "MINX": "MIN", "MAXX": "MAX", "CO
 _AGG_FUNCS = set(_SIMPLE_AGG) | set(_ITER_AGG) | {
     "COUNTROWS", "CALCULATE", "TOTALYTD", "TOTALQTD", "TOTALMTD", "RANKX", "SELECTEDVALUE", "HASONEVALUE",
     "CONCATENATEX", "CLOSINGBALANCEMONTH", "CLOSINGBALANCEQUARTER", "CLOSINGBALANCEYEAR",
+    "SELECTEDMEASURE",
 }
 # Date boundaries: a filter to one date, or that date as a value.
 _BOUNDARY_FUNCS = {
@@ -249,7 +252,8 @@ SUPPORTED_FUNCTIONS = sorted(
     _AGG_FUNCS | _TIME_FUNCS | _PURE_FUNCS
     | {"ALL", "REMOVEFILTERS", "ALLEXCEPT", "KEEPFILTERS", "FILTER", "RELATED",
        "VALUES", "DISTINCT", "SUMMARIZE", "TOPN", "USERELATIONSHIP", "DATESBETWEEN",
-       "ISINSCOPE", "ISFILTERED", "ALLSELECTED", "TREATAS", "ADDCOLUMNS", "CROSSJOIN"}
+       "ISINSCOPE", "ISFILTERED", "ALLSELECTED", "TREATAS", "ADDCOLUMNS", "CROSSJOIN",
+       "SELECTEDMEASURENAME", "ISSELECTEDMEASURE", "SELECTEDMEASUREFORMATSTRING"}
 )
 
 
@@ -280,6 +284,9 @@ class QueryCompiler:
         self._parsed: dict[str, A.Node] = {}
         self.row_cols: frozenset[int] = frozenset()  # set only in nested compilers
         self._seq = [0]  # query block counter, shared with nested compilers so names never clash
+        self._measuring: list[Measure] = []  # SELECTEDMEASURE() inside a calculation item
+        self._calc_grouped: set[tuple[str, str]] = set()  # grouped calculation-group columns
+        self._calc_items: list[CalcItem] = []  # the items the query shows
         self.user = user
         self.defined: dict[str, Measure] = {}  # measures defined by the query itself
         self._calc: dict[ColKey, A.Node] = {}
@@ -298,6 +305,7 @@ class QueryCompiler:
         sub = QueryCompiler(self.model, self.relation_for, self.d, self.allow_adhoc)
         sub._parsed, sub._calc, sub._seq = self._parsed, self._calc, self._seq
         sub.security, sub.user, sub.defined = self.security, self.user, self.defined
+        sub._measuring, sub._calc_grouped = self._measuring, self._calc_grouped
         sub.leaves = {}
         return sub
 
@@ -341,10 +349,11 @@ class QueryCompiler:
         if parsed:
             # Filters of a DAX query are evaluated outside the grouping, then
             # restrict the result; they never replace a grouping.
-            fctx = self._apply_filters(Ctx(filters=self.query_filters), parsed, {})
+            fctx = self._apply_filters(Ctx(filters=self.query_filters), parsed, {}, query_level=True)
             base = replace(base, filters=fctx.filters, time_col=fctx.time_col, time_ops=fctx.time_ops,
                            userel=fctx.userel)
             self.query_filters = fctx.filters
+        base, calc_col = self._calc_setup(base)
         measures: list[tuple[str, str, Measure | None]] = []  # (name, sql, model measure)
         for spec in query.measures:
             name, node, m = self._resolve_measure_spec(spec)
@@ -353,7 +362,21 @@ class QueryCompiler:
             else:  # a DAX query may name an output after the measure it shows
                 stack = () if isinstance(spec, tuple) else (_k(name),)
             try:
-                sql = self._scalar(node, base, {}, stack)
+                if calc_col is not None:  # one expression per calculation item shown
+                    table = self.model.table(self.group_cols[calc_col].table)
+                    whens = []
+                    for item in self._calc_items:
+                        ictx = replace(base, calc=(_k(table.name), item.name))
+                        value = table.calc_value(self.group_cols[calc_col], item)
+                        lit = self.d.string(value) if isinstance(value, str) else str(value)
+                        sql_item = (self._scalar(A.BareRef(m.name), ictx, {}, ()) if m is not None
+                                    else self._scalar(node, ictx, {}, stack))
+                        whens.append(f"WHEN {lit} THEN {sql_item}")
+                    sql = f'(CASE "s"."g{calc_col}" {" ".join(whens)} END)' if whens else "NULL"
+                elif base.calc is not None and m is not None:
+                    sql = self._scalar(A.BareRef(m.name), base, {}, ())
+                else:
+                    sql = self._scalar(node, base, {}, stack)
             except CompileError as e:
                 raise type(e)(f"in measure [{name}]: {e}") from None
             measures.append((name, sql, m))
@@ -361,9 +384,87 @@ class QueryCompiler:
             raise CompileError("the same measure name is requested twice")
         return self._assemble(query, measures)
 
+    # -- calculation groups ----------------------------------------------
+    def _is_calc_filter(self, f: Filter) -> bool:
+        return bool(f.tables) and all(self.model.table(t).is_calc_group for t in f.tables)
+
+    def _calc_setup(self, base: Ctx) -> tuple[Ctx, int | None]:
+        """Take calculation groups out of the query: a grouped calculation
+        column becomes one expression per item, and a filter on one picks the
+        item to apply. Returns the context and the grouped calculation column."""
+        self._calc_grouped.clear()
+        calc_idx = [i for i, c in enumerate(self.group_cols) if self.model.table(c.table).is_calc_group]
+        cfilters = [f for f in base.filters if self._is_calc_filter(f)]
+        tables = {_k(self.group_cols[i].table) for i in calc_idx} | {t for f in cfilters for t in f.tables}
+        if not tables:
+            return base, None
+        if len(tables) > 1:
+            raise UnsupportedError("a query with more than one calculation group is not supported yet")
+        table = self.model.table(next(iter(tables)))
+        items = [it for it in table.calc_items or [] if all(self._static_eval(f.expr, table, it) for f in cfilters)]
+        self._calc_items = items
+        self.query_filters = tuple(f for f in self.query_filters if f not in cfilters)
+        base = replace(base, filters=tuple(f for f in base.filters if f not in cfilters),
+                       group=tuple(i for i in base.group if i not in calc_idx))
+        for i in calc_idx:
+            self._calc_grouped.add((_k(self.group_cols[i].table), _k(self.group_cols[i].name)))
+        if calc_idx:
+            name_col = table.calc_name_column()
+            pick = next((i for i in calc_idx if self.group_cols[i] is name_col), calc_idx[0])
+            return base, pick
+        if len(items) != 1:
+            raise CompileError(
+                f"the filter on '{table.name}' selects {len(items)} calculation items; select exactly one, "
+                "or group by the calculation group to see each of them"
+            )
+        return replace(base, calc=(_k(table.name), items[0].name)), None
+
+    def _static_eval(self, node: A.Node, table: Table, item: CalcItem):
+        """Evaluate a filter on a calculation group's columns for one item."""
+        ev = lambda n: self._static_eval(n, table, item)  # noqa: E731
+        if isinstance(node, A.ColumnRef):
+            return table.calc_value(self.model.column(node.table, node.column), item)
+        if isinstance(node, A.Num):
+            return float(node.text)
+        if isinstance(node, (A.Str, A.Bool)):
+            return node.value
+        if isinstance(node, A.Unary):
+            v = ev(node.operand)
+            return (not v) if node.op == "NOT" else (-v if node.op == "-" else v)
+        if isinstance(node, A.Binary):
+            if node.op == "IN" and isinstance(node.right, A.SetLiteral):
+                return ev(node.left) in [ev(i) for i in node.right.items]
+            a, b = ev(node.left), ev(node.right)
+            ops = {"=": lambda: a == b, "<>": lambda: a != b, "<": lambda: a < b, "<=": lambda: a <= b,
+                   ">": lambda: a > b, ">=": lambda: a >= b, "&&": lambda: bool(a and b),
+                   "||": lambda: bool(a or b)}
+            if node.op in ops:
+                return ops[node.op]()
+        if isinstance(node, A.Call) and node.name in ("TRUE", "FALSE") and not node.args:
+            return node.name == "TRUE"
+        if isinstance(node, A.Call) and node.name in ("AND", "OR", "NOT"):
+            vals = [ev(a) for a in node.args]
+            return all(vals) if node.name == "AND" else any(vals) if node.name == "OR" else not vals[0]
+        raise UnsupportedError("this filter on a calculation group is not supported yet")
+
+    def _item_ast(self, table_key: str, item_name: str) -> A.Node:
+        key = f"\x00calc\x00{table_key}\x00{_k(item_name)}"
+        if key not in self._parsed:
+            item = next(i for i in self.model.table(table_key).calc_items or [] if i.name == item_name)
+            self._parsed[key] = self._parse(item.expression, f"calculation item '{item.name}'")
+        return self._parsed[key]
+
     def check_measure(self, measure: Measure) -> None:
         """Dry-compile one measure with no grouping; raises on any problem."""
         self.compile(Query(measures=[measure.name]))
+
+    def check_calc_item(self, table: Table, item: CalcItem, measure: Measure) -> None:
+        """Dry-compile a calculation item applied to a measure."""
+        col = table.calc_name_column()
+        if col is None:
+            raise CompileError(f"calculation group '{table.name}' has no column for the item names")
+        name = item.name.replace('"', '""')
+        self.compile(Query([measure.name], filters=[f"'{table.name}'[{col.name}] = \"{name}\""]))
 
     # -- query parsing ---------------------------------------------------
     def _parse(self, text: str, what: str) -> A.Node:
@@ -591,6 +692,44 @@ class QueryCompiler:
                 if ctx.rowctx and len(node.args) == 1:
                     return rec(node.args[0])
                 raise CompileError("RELATED needs a row context (use it inside SUMX, FILTER, ...)")
+            if name in ("SELECTEDMEASURE", "SELECTEDMEASURENAME", "ISSELECTEDMEASURE", "SELECTEDMEASUREFORMATSTRING"):
+                if not self._measuring:
+                    raise CompileError(f"{name} can only be used in a calculation item")
+                m = self._measuring[-1]
+                if name == "SELECTEDMEASURE":
+                    self._arity(node, 0)
+                    self._measuring.pop()
+                    try:
+                        return self._scalar(self._measure_ast(m), self._transition(ctx), {}, stack)
+                    finally:
+                        self._measuring.append(m)
+                if name == "SELECTEDMEASURENAME":
+                    return self.d.string(m.name)
+                if name == "SELECTEDMEASUREFORMATSTRING":
+                    return self.d.string(m.format_string) if m.format_string else "NULL"
+                names = []
+                for a in node.args:
+                    target = (self._find_measure(a.name) if isinstance(a, A.BareRef) else
+                              self._resolve_colref(a) if isinstance(a, A.ColumnRef) else None)
+                    if not isinstance(target, Measure):
+                        raise CompileError("ISSELECTEDMEASURE expects measure references")
+                    names.append(_k(target.name))
+                return "TRUE" if _k(m.name) in names else "FALSE"
+            if name in ("SELECTEDVALUE", "HASONEVALUE", "ISINSCOPE", "ISFILTERED") and node.args \
+                    and isinstance(node.args[0], A.ColumnRef):
+                col = self._resolve_colref(node.args[0])
+                if isinstance(col, Column) and self.model.table(col.table).is_calc_group:
+                    table = self.model.table(col.table)
+                    active = ctx.calc is not None and ctx.calc[0] == _k(table.name)
+                    if name == "SELECTEDVALUE":
+                        item = next((i for i in table.calc_items or [] if active and i.name == ctx.calc[1]), None)
+                        value = table.calc_value(col, item) if item is not None else None
+                        if value is None:
+                            return rec(node.args[1]) if len(node.args) == 2 else "NULL"
+                        return self.d.string(value) if isinstance(value, str) else str(value)
+                    if name == "ISINSCOPE":
+                        return "TRUE" if (_k(col.table), _k(col.name)) in self._calc_grouped else "FALSE"
+                    return "TRUE" if active else "FALSE"
             if name in ("SELECTEDVALUE", "HASONEVALUE"):
                 self._arity(node, *((1, 2) if name == "SELECTEDVALUE" else (1,)))
                 col = self._resolve_colref(node.args[0]) if isinstance(node.args[0], A.ColumnRef) else None
@@ -640,6 +779,17 @@ class QueryCompiler:
         key = _k(m.name)
         if key in stack:
             raise CompileError(f"circular reference: measure [{m.name}] refers to itself")
+        if ctx.calc is not None:
+            # A calculation item replaces the measure reference. It is applied
+            # once: measures evaluated inside it see no calculation item.
+            item_ast = self._item_ast(*ctx.calc)
+            self._measuring.append(m)
+            try:
+                return self._scalar(item_ast, self._transition(replace(ctx, calc=None)), {}, stack + (key,))
+            except CompileError as e:
+                raise type(e)(f"in calculation item '{ctx.calc[1]}' applied to [{m.name}]: {e}") from None
+            finally:
+                self._measuring.pop()
         try:
             return self._scalar(self._measure_ast(m), self._transition(ctx), {}, stack + (key,))
         except CompileError as e:
@@ -936,7 +1086,7 @@ class QueryCompiler:
         sub.row_cols = frozenset(row_cols)
         sub.query_filters = ctx.filters
         sub_ctx = Ctx(tuple(range(n_outer)), ctx.filters, ctx.time_col, ctx.time_ops,
-                      rowctx=True, userel=ctx.userel)
+                      rowctx=True, userel=ctx.userel, calc=ctx.calc)
         env_sub = sub._import_vars(exprs, env, self, ctx, stack)
         values = [sub._scalar(e, sub_ctx, env_sub, stack) for e in exprs]
         ctes, from_ = sub._core()
@@ -967,7 +1117,8 @@ class QueryCompiler:
                         "which the iterator no longer sees"
                     )
                 group.append(outer_ctx.group.index(i))
-            ctx = Ctx(tuple(group), var.ctx.filters, var.ctx.time_col, var.ctx.time_ops, userel=var.ctx.userel)
+            ctx = Ctx(tuple(group), var.ctx.filters, var.ctx.time_col, var.ctx.time_ops, userel=var.ctx.userel,
+                      calc=var.ctx.calc)
             inner_env = self._import_vars([var.node], var.env or {}, outer, outer_ctx, stack)
             out[name] = _Var(self._scalar(var.node, ctx, inner_env, stack), None, var.node, ctx, inner_env)
         return out
@@ -1345,6 +1496,9 @@ class QueryCompiler:
         )
         filters = tuple(f for f in ctx.filters if not all(col_removed(c) for c in f.columns))
         new = replace(ctx, group=group, filters=filters)
+        if ctx.calc is not None and (everything or ctx.calc[0] in tables
+                                     or any(t == ctx.calc[0] for t, _ in columns)):
+            new = replace(new, calc=None)
         if ctx.time_ops and ctx.time_col is not None:
             t = ctx.time_col[0]
             if everything or t in tables:
@@ -1358,7 +1512,7 @@ class QueryCompiler:
         return new
 
     def _apply_filters(self, ctx: Ctx, fargs: tuple[A.Node, ...], env: dict[str, _Var],
-                       stack: tuple[str, ...] = ()) -> Ctx:
+                       stack: tuple[str, ...] = (), query_level: bool = False) -> Ctx:
         rm_tables: set[str] = set()
         rm_cols: set[ColKey] = set()
         rm_all = False
@@ -1518,6 +1672,18 @@ class QueryCompiler:
                 raise UnsupportedError(
                     "a filter on the date table inside time intelligence is not supported yet"
                 )
+        calc_adds = [] if query_level else [f for f in adds if self._is_calc_filter(f)]
+        if calc_adds:
+            tables = {t for f in calc_adds for t in f.tables}
+            if len(tables) > 1:
+                raise UnsupportedError("filters on more than one calculation group are not supported yet")
+            table = self.model.table(next(iter(tables)))
+            items = [i for i in table.calc_items or [] if all(self._static_eval(f.expr, table, i) for f in calc_adds)]
+            if len(items) != 1:
+                raise CompileError(f"the filter on '{table.name}' selects {len(items)} calculation items; "
+                                   "CALCULATE needs exactly one")
+            new = replace(new, calc=(_k(table.name), items[0].name))
+            adds = [f for f in adds if f not in calc_adds]
         new = replace(new, filters=new.filters + tuple(f for f in adds if f not in new.filters))
         if userel:
             new = replace(new, userel=new.userel | frozenset(userel))
@@ -1783,6 +1949,9 @@ class QueryCompiler:
 
     def _leaf(self, agg: str, base: str, expr: A.Node | None, row_filters: tuple[A.Node, ...], ctx: Ctx,
               params: tuple = ()) -> str:
+        if self.model.table(base).is_calc_group:
+            raise UnsupportedError(f"aggregating over the calculation group '{self.model.table(base).name}' "
+                                   "is not supported")
         reach = self.model.paths_from(base, ctx.userel)
         group = [i for i in ctx.group if _k(self.group_cols[i].table) in reach]
         filters = tuple(f for f in ctx.filters if all(t in reach for t in f.tables))
@@ -2141,6 +2310,16 @@ class QueryCompiler:
             by_table.setdefault(_k(c.table), []).append(i)
         parts = []
         for n, (tk, idxs) in enumerate(by_table.items()):
+            table = self.model.table(tk)
+            if table.is_calc_group:
+                def lit(v):
+                    return "NULL" if v is None else d.string(v) if isinstance(v, str) else str(v)
+                rows = [", ".join(f'{lit(table.calc_value(self.group_cols[i], it))} AS "g{i}"' for i in idxs)
+                        for it in self._calc_items]
+                body = " UNION ALL ".join(f"SELECT {r}" for r in rows) or (
+                    "SELECT " + ", ".join(f'NULL AS "g{i}"' for i in idxs) + " WHERE FALSE")
+                parts.append(f'({body}) AS "d{n}"')
+                continue
             refs = [self._group_ref(i) for i in idxs]
             filters = [f for f in self.query_filters if f.tables == {tk}]
             tables: set[str] = set()

@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .model import Column, Measure, Model, Relationship, Role, Table
+from .model import CalcItem, Column, Measure, Model, Relationship, Role, Table
 
 
 class TmdlError(Exception):
@@ -340,7 +340,7 @@ def _split_column_ref(ref: str) -> tuple[str, str]:
 
 
 _IGNORED_TABLE_CHILDREN = {"annotation", "changedproperty", "extendedproperty", "variation"}
-_UNSUPPORTED_TABLE_CHILDREN = {"calculationgroup", "calculationitem"}
+_UNSUPPORTED_TABLE_CHILDREN: set[str] = set()
 _UNSUPPORTED_TOP = {"function", "perspective"}
 
 
@@ -436,6 +436,17 @@ def _add_table(model: Model, n: Node) -> None:
                 table.partition_source = str(c.prop("source"))
                 if table.partition_kind == "calculated":
                     model.unsupported.append(f"calculated table '{name}'")
+        elif kind == "calculationgroup":
+            items = []
+            for k, item in enumerate(i for i in c.children if i.type.lower() == "calculationitem"):
+                if not item.expr:
+                    raise TmdlError(f"calculation item '{item.name}' in '{name}' has no expression", None, item.line)
+                ordinal = item.prop("ordinal")
+                items.append(CalcItem(item.name or "", item.expr,
+                                      int(ordinal) if ordinal not in (None, "") else k, item.description))
+            table.calc_items = sorted(items, key=lambda i: i.ordinal)
+            precedence = c.prop("precedence")
+            table.calc_precedence = int(precedence) if precedence not in (None, "") else 0
         elif kind in _UNSUPPORTED_TABLE_CHILDREN:
             model.unsupported.append(f"{c.type} in table '{name}'")
         elif kind in _IGNORED_TABLE_CHILDREN or kind in {"hierarchy"}:

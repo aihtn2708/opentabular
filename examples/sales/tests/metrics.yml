@@ -65,3 +65,12 @@ tests:
       tolerance: 0.005
       rows:
         - {Country: Vietnam, Total Sales: 82926.50, "% of All Products": 1.0}
+
+  - name: the YTD comparison at the end of 2024 is the year's revenue
+    query:
+      measures: [Total Sales]
+      filters: ["'Time Intelligence'[Comparison] = \"YTD\""]
+    expect:
+      tolerance: 0.005
+      rows:
+        - {Total Sales: 108265.90}

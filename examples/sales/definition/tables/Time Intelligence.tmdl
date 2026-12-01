@@ -1,0 +1,36 @@
+/// Time comparisons that apply to any measure.
+table 'Time Intelligence'
+
+	calculationGroup
+		precedence: 10
+
+		/// The measure as it is.
+		calculationItem Current = SELECTEDMEASURE()
+			ordinal: 0
+
+		/// From the start of the year to the last date in context.
+		calculationItem YTD = CALCULATE(SELECTEDMEASURE(), DATESYTD('Date'[Date]))
+			ordinal: 1
+
+		/// The same period one year earlier.
+		calculationItem PY = CALCULATE(SELECTEDMEASURE(), SAMEPERIODLASTYEAR('Date'[Date]))
+			ordinal: 2
+
+		/// Change against the same period one year earlier.
+		calculationItem 'YoY %' =
+				VAR Prev = CALCULATE(SELECTEDMEASURE(), SAMEPERIODLASTYEAR('Date'[Date]))
+				RETURN DIVIDE(SELECTEDMEASURE() - Prev, Prev)
+			ordinal: 3
+
+	/// Choose a comparison to apply to the measures.
+	column Comparison
+		dataType: string
+		sourceColumn: Name
+		sortByColumn: Ordinal
+
+	column Ordinal
+		dataType: int64
+		isHidden
+		sourceColumn: Ordinal
+
+	partition 'Time Intelligence' = calculationGroup

@@ -217,7 +217,16 @@ class Project:
                     issues.append(Issue(level, f"role '{role.name}'", str(e)))
                 except Exception as e:  # noqa: BLE001 - unknown table and the like
                     issues.append(Issue("error", f"role '{role.name}'", str(e)))
+        sample = next((m for m in self.model.all_measures() if not m.is_hidden), None)
         for table in self.model.tables.values():
+            if table.is_calc_group and sample is not None:
+                for item in table.calc_items or []:
+                    try:
+                        compiler.check_calc_item(table, item, sample)
+                    except UnsupportedError as e:
+                        issues.append(Issue("unsupported", f"'{table.name}' item '{item.name}'", str(e)))
+                    except CompileError as e:
+                        issues.append(Issue("error", f"'{table.name}' item '{item.name}'", str(e)))
             for col in table.columns.values():
                 if col.expression is None:
                     continue
@@ -243,6 +252,8 @@ class Project:
         if check_sources:
             engine = self.engine()
             for table in self.model.tables.values():
+                if table.is_calc_group:
+                    continue
                 cols = [c for c in table.columns.values() if c.expression is None]
                 if not cols:
                     continue
@@ -271,6 +282,7 @@ class Project:
             tables.append({
                 "name": t.name,
                 "description": t.description,
+                **({"calculation_items": [i.name for i in t.calc_items]} if t.is_calc_group else {}),
                 "columns": [
                     {"ref": f"'{t.name}'[{c.name}]", "name": c.name, "type": c.data_type,
                      "description": c.description}

@@ -99,6 +99,39 @@ table Date
 \t\tdataType: int64
 \t\tsourceColumn: m
 
+/// Calculation group: each item rewrites whatever measure is shown.
+table 'Time Calc'
+
+\tcalculationGroup
+\t\tprecedence: 1
+
+\t\tcalculationItem Current = SELECTEDMEASURE()
+\t\t\tordinal: 0
+
+\t\tcalculationItem PY = CALCULATE(SELECTEDMEASURE(), SAMEPERIODLASTYEAR('Date'[Date]))
+\t\t\tordinal: 1
+
+\t\tcalculationItem YTD =
+\t\t\t\tCALCULATE(SELECTEDMEASURE(), DATESYTD('Date'[Date]))
+\t\t\tordinal: 2
+
+\t\tcalculationItem Double = SELECTEDMEASURE() * 2
+\t\t\tordinal: 3
+
+\t\tcalculationItem Weighted = IF(SELECTEDMEASURENAME() = "Qty", SELECTEDMEASURE() * 10, SELECTEDMEASURE())
+\t\t\tordinal: 4
+
+\tcolumn Item
+\t\tdataType: string
+\t\tsourceColumn: Name
+\t\tsortByColumn: Ordinal
+
+\tcolumn Ordinal
+\t\tdataType: int64
+\t\tsourceColumn: Ordinal
+
+\tpartition 'Time Calc' = calculationGroup
+
 /// Sales goals per channel. Not related to any table (for TREATAS).
 table Target
 

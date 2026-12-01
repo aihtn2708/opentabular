@@ -500,6 +500,64 @@ def test_date_boundaries_as_values(tiny):
     assert one(tiny, "E = ENDOFYEAR('Date'[Date])", ["'Date'[Year] = 2023"]) == dt.date(2023, 12, 31)
 
 
+# -- calculation groups -----------------------------------------------------
+# Totals: 2023 650 (9 units), 2024 1050 (16 units), all 1700 (25 units).
+
+def test_grouping_by_a_calculation_group_shows_each_item(tiny):
+    rows = run(tiny, ["Total", "Qty"], ["'Time Calc'[Item]"])
+    assert rows == [("Current", 1700, 25), ("Double", 3400, 50), ("PY", 650, 9),
+                    ("Weighted", 1700, 250), ("YTD", 1050, 16)]
+    rows = run(tiny, ["Total"], ["'Date'[Year]", "'Time Calc'[Item]"])
+    assert rows == [
+        (2023, "Current", 650), (2023, "Double", 1300), (2023, "Weighted", 650), (2023, "YTD", 650),
+        (2024, "Current", 1050), (2024, "Double", 2100), (2024, "PY", 650), (2024, "Weighted", 1050),
+        (2024, "YTD", 1050),
+    ]
+    by_ordinal = run(tiny, ["Total"], ["'Time Calc'[Ordinal]"])
+    assert by_ordinal == [(0, 1700), (1, 650), (2, 1050), (3, 3400), (4, 1700)]
+
+
+def test_filtering_a_calculation_group_applies_one_item(tiny):
+    assert run(tiny, ["Total"], ["'Date'[Year]"], ["'Time Calc'[Item] = \"PY\""]) == [(2024, 650)]
+    rows = run(tiny, ["Total"], ["'Time Calc'[Item]"], ['\'Time Calc\'[Item] IN {"PY", "Double"}'])
+    assert rows == [("Double", 3400), ("PY", 650)]
+    with pytest.raises(CompileError, match="selects 2 calculation items"):
+        run(tiny, ["Total"], [], ['\'Time Calc\'[Item] IN {"PY", "YTD"}'])
+    assert run(tiny, ['X = CALCULATE([Total], \'Time Calc\'[Item] = "PY")'], ["'Date'[Year]"]) == [(2024, 650)]
+
+
+def test_calculation_items_apply_to_measure_references(tiny):
+    rows = run(tiny, ["X = [Total] + [Qty]"], ["'Time Calc'[Item]"], ['\'Time Calc\'[Item] IN {"Current", "Double", "Weighted"}'])
+    assert rows == [("Current", 1725), ("Double", 3450), ("Weighted", 1950)]
+    # The item is applied once, to the measure asked for: Double doubles the ratio itself.
+    rows = run(tiny, ["YoY %"], ["'Date'[Year]"], ["'Time Calc'[Item] = \"Double\""])
+    assert rows == [(2024, pytest.approx(2 * 400 / 650))]
+    names = run(tiny, ['X = SELECTEDVALUE(\'Time Calc\'[Item], "none")'], ["'Time Calc'[Item]"])
+    assert [r[1] for r in names] == ["Current", "Double", "PY", "Weighted", "YTD"]
+    assert one(tiny, 'X = SELECTEDVALUE(\'Time Calc\'[Item], "none")') == "none"
+
+
+def test_dax_query_over_a_calculation_group(tiny):
+    rows = tiny.run_dax("""EVALUATE SUMMARIZECOLUMNS('Time Calc'[Item],
+        TREATAS({"YTD", "PY"}, 'Time Calc'[Item]), "T", [Total])""", True).records()
+    assert rows == [{"Time Calc[Item]": "PY", "[T]": 650}, {"Time Calc[Item]": "YTD", "[T]": 1050}]
+
+
+def test_calculation_group_items_are_validated(tiny, tmp_path):
+    import shutil
+
+    from opentabular import Project
+
+    assert not [i for i in tiny.validate() if "Time Calc" in i.where]
+    root = tmp_path / "broken"
+    shutil.copytree(tiny.root, root)
+    model = root / "definition" / "model.tmdl"
+    model.write_text(model.read_text().replace(
+        "calculationItem Double = SELECTEDMEASURE() * 2", "calculationItem Double = SELECTEDMEASURE() * [Nope]"))
+    found = [(i.level, i.where) for i in Project.load(root).validate()]
+    assert ("error", "'Time Calc' item 'Double'") in found
+
+
 # -- query shape ------------------------------------------------------------
 
 def test_order_and_limit(tiny):
