@@ -69,13 +69,13 @@ class LeavesMixin:
                 if k not in need:
                     need.append(k)
 
-        for tk in tables:
+        for tk in sorted(tables):  # a stable join order, so the same query gives the same SQL
             add(tk)
         where: list[str] = []
         for tk, pred in self.security.items():
             if tk in paths:
                 add(tk)
-                for t2 in self._expr_tables(pred):
+                for t2 in sorted(self._expr_tables(pred)):
                     add(t2)
                 where.append(self._row_sql(pred))
         t0 = model.table(base)
