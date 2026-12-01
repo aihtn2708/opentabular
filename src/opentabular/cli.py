@@ -349,6 +349,34 @@ def search(project_path: str, text: str) -> None:
         click.echo("no matches")
 
 
+@main.command()
+@click.argument("question", nargs=-1, required=True)
+@project_option
+@click.option("--no-ai", is_flag=True, help="Use the keyword reader even when an AI model is configured.")
+@click.option("--role", "roles", multiple=True, help="Ask as a viewer holding this security role. Repeatable.")
+@click.option("--user", default=None, help="Viewer name, returned by USERNAME() in role filters.")
+@click.option("--json", "as_json", is_flag=True, help="Print the answer as JSON.")
+def ask(question: tuple[str, ...], project_path: str, no_ai: bool, roles, user, as_json: bool) -> None:
+    """Ask a question in plain language, e.g. otab ask top 5 products by sales in 2024"""
+    from .ask import AskError, ask as run_ask
+
+    project = _load(project_path)
+    try:
+        out = run_ask(project, " ".join(question), _identity(roles, user), use_ai=not no_ai)
+    except (AskError, CompileError) as e:
+        raise click.ClickException(str(e)) from None
+    if as_json:
+        click.echo(json.dumps(out, default=str, indent=2))
+        return
+    click.echo(f"Read as: {out['understood']}" + (f"  ({out['engine']})" if out["engine"] != "keywords" else ""))
+    if out["explanation"]:
+        click.echo(out["explanation"])
+    for n in out["notes"]:
+        click.echo(f"Note: {n}")
+    click.echo("")
+    click.echo(_table([c["name"] for c in out["columns"]], out["rows"]))
+
+
 @main.command("add-data")
 @click.argument("files", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False))
 @project_option

@@ -8,6 +8,7 @@
     POST /api/dax              run DAX queries: {"queries": [{"query": "EVALUATE ..."}]}
     GET  /api/measures/<name>  definition, owner, trust level and lineage
     GET  /api/search?q=...     find measures and columns
+    POST /api/ask              a question in plain language: {"question": "sales by category in 2024"}
     GET  /dashboards[/<name>]  no-code dashboards: view, filter, build (building: editors)
     GET  /api/dashboards       the dashboards in dashboards/*.yml
     GET  /api/dashboards/<n>   one dashboard's definition
@@ -54,6 +55,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .compiler import CompileError, Query
+from . import ask as asking
 from . import dashboards
 from .editing import ChangeRefused, can_edit, data_summary, preview_measure, remove_measure, save_measure, save_upload
 from .project import Project, ProjectError
@@ -199,15 +201,20 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
         def _json(self, payload: Any, status: int = 200) -> None:
             self._send(status, json.dumps(payload).encode(), "application/json; charset=utf-8")
 
-        def _guarded(self, fn) -> None:
-            """Run `fn(project)` under the lock; turn failures into JSON errors."""
+        def _guarded(self, fn, locked: bool = True) -> None:
+            """Run `fn(project)` under the lock (or `fn()` managing the lock
+            itself); turn failures into JSON errors."""
             try:
+                if not locked:
+                    return self._json(fn())
                 with holder.lock:
                     self._json(fn(holder.get()))
             except CompileError as e:
                 self._json({"error": str(e), "kind": type(e).__name__}, 400)
             except dashboards.DashboardError as e:
                 self._json({"error": str(e), "kind": "dashboard"}, 400)
+            except asking.AskError as e:
+                self._json({"error": str(e), "kind": "ask"}, 400)
             except ChangeRefused as e:
                 self._json({"error": str(e), "kind": "refused"}, 400)
             except (ProjectError, TmdlError, SecurityError) as e:
@@ -257,7 +264,7 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                     **p.describe(identity=who), "apps": holder.apps(), "allow_adhoc": allow_adhoc,
                     "viewer": None if who is None else {
                         "name": who.name, "roles": who.roles, "admin": who.admin},
-                    "can_edit": can_edit(who),
+                    "can_edit": can_edit(who), "ask": asking.status(p.config),
                 })
             if path.startswith("/api/measures/"):
                 name = path[len("/api/measures/"):]
@@ -351,7 +358,7 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                 return self._dashboard(route[len("/api/dashboards/"):])
             if route in ("/api/data/upload", "/api/measures", "/api/measures/delete", "/api/measures/preview"):
                 return self._edit(route, parse_qs(url.query))
-            if route not in ("/api/query", "/api/dax"):
+            if route not in ("/api/query", "/api/dax", "/api/ask"):
                 return self._json({"error": "not found"}, 404)
             try:
                 length = int(self.headers.get("Content-Length") or 0)
@@ -361,6 +368,18 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
             except ValueError as e:
                 return self._json({"error": f"bad request: {e}", "kind": "request"}, 400)
             who = self.identity
+            if route == "/api/ask":
+                def answer() -> dict:
+                    with holder.lock:
+                        p = holder.get()
+                        cat = asking.catalogue(p, who)
+                    # The AI may take a while: other requests go on meanwhile.
+                    text, plan = asking.plan_question(p, str(body.get("question") or ""), who, cat=cat)
+                    with holder.lock:
+                        out = asking.answer(p, text, plan, who, MAX_ROWS)
+                    out["rows"] = [[_jsonable(v) for v in r] for r in out["rows"]]
+                    return out
+                return self._guarded(answer, locked=False)
             handler = run_dax if route == "/api/dax" else run_query
             self._guarded(lambda p: handler(p, body, allow_adhoc, who))
 

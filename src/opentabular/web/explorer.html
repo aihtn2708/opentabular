@@ -45,6 +45,10 @@
   nav a { color:inherit; margin-right:12px; }
   .top { display:flex; gap:14px; margin:0 0 14px; font-size:13px; }
   .top a { color:var(--ink-2); text-decoration:none; } .top a[aria-current] { color:var(--ink); font-weight:600; }
+  .ask { display:flex; gap:8px; max-width:720px; margin:0 0 4px; }
+  .ask input { flex:1; font-size:15px; padding:9px 12px; }
+  .ask button { font:inherit; border:1px solid var(--pick-edge); background:var(--pick-edge); color:#fff; border-radius:7px; padding:8px 16px; cursor:pointer; }
+  #ask-read { min-height:1.4em; margin:0 0 10px; }
   .save { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:12px 0 0; }
   .save select, .save input { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--rule); border-radius:7px; padding:6px 8px; }
   .save button { font:inherit; border:1px solid var(--rule); background:var(--bg); color:var(--ink); border-radius:7px; padding:6px 12px; cursor:pointer; }
@@ -64,6 +68,12 @@
     <nav id="apps"></nav>
   </aside>
   <main>
+    <form class="ask" id="ask-form">
+      <input type="search" id="ask" placeholder="Ask a question, for example: top 5 products by sales in 2024"
+        aria-label="Ask a question about the data" autocomplete="off">
+      <button type="submit">Ask</button>
+    </form>
+    <p class="hint" id="ask-read" aria-live="polite"></p>
     <div class="bar" id="selection" aria-live="polite"></div>
     <form class="filter" id="filter-form">
       <input type="text" id="filter" placeholder="Filter, for example 'Date'[Year] = 2024" aria-label="Add a filter">
@@ -98,7 +108,7 @@
     n.append(...kids.filter(k => k !== null));
     return n;
   };
-  const state = { measures: [], groupBy: [], filters: [] };
+  const state = { measures: [], groupBy: [], filters: [], orderBy: [], limit: [] };
   const params = new URLSearchParams(location.hash.slice(1));
   for (const key of Object.keys(state)) state[key] = params.getAll(key);
 
@@ -125,6 +135,7 @@
   const short = ref => ref.replace(/^'([^']+)'\[(.+)\]$/, '$2');
 
   function toggle(list, value) {
+    state.orderBy = []; state.limit = []; $('ask-read').textContent = '';
     const i = list.indexOf(value);
     i < 0 ? list.push(value) : list.splice(i, 1);
     update();
@@ -179,7 +190,8 @@
     let result;
     try {
       result = await otab.query({ measures: state.measures, groupBy: state.groupBy, filters: state.filters,
-        orderBy: one && !timeline ? [state.measures[0] + ' desc'] : [], limit: 500 });
+        orderBy: state.orderBy.length ? state.orderBy : one && !timeline ? [state.measures[0] + ' desc'] : [],
+        limit: state.limit.length ? Math.min(500, +state.limit[0]) : 500 });
     } catch (e) {
       if (mine === ticket) $('notice').replaceChildren(el('p', { class: 'notice' }, e.message));
       return;
@@ -225,6 +237,8 @@
     else if (by.length === 1) Object.assign(tile, { type: 'bar', group_by: [...by], order_by: [state.measures[0] + ' desc'] });
     else Object.assign(tile, { type: 'table', group_by: [...by], order_by: [state.measures[0] + ' desc'] });
     if (state.filters.length) tile.filters = [...state.filters];
+    if (state.orderBy.length && by.length) tile.order_by = [...state.orderBy];
+    if (state.limit.length) tile.limit = +state.limit[0];
     let name = $('save-to').value, spec;
     const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       .then(async r => { const d = await r.json(); if (!r.ok) throw new Error(d.error || r.statusText); return d; });
@@ -257,6 +271,24 @@
   }
 
   $('find').addEventListener('input', drawCatalogue);
+  if (model.ask && model.ask.engine === 'ai') $('ask').placeholder = `Ask a question (answered with ${model.ask.model})`;
+  $('ask-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const question = $('ask').value.trim();
+    if (!question) return;
+    $('ask-read').textContent = 'Reading the question…';
+    try {
+      const res = await fetch('/api/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question }) });
+      const out = await res.json();
+      if (!res.ok) throw new Error(out.error || res.statusText);
+      Object.assign(state, { measures: out.query.measures, groupBy: out.query.group_by, filters: out.query.filters,
+        orderBy: out.query.order_by, limit: out.query.limit ? [String(out.query.limit)] : [] });
+      update();
+      $('ask-read').textContent = 'Read as: ' + out.understood + '.' + (out.explanation ? ' ' + out.explanation : '')
+        + (out.notes.length ? ' ' + out.notes.join(' ') : '');
+    } catch (err) { $('ask-read').textContent = err.message; }
+  });
   $('filter-form').addEventListener('submit', e => {
     e.preventDefault();
     const text = $('filter').value.trim();
