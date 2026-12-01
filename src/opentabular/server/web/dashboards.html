@@ -4,18 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dashboards</title>
+<link rel="stylesheet" href="/static/base.css">
 <style>
-  :root { color-scheme: light dark; --bg:#fcfcfb; --panel:#f2f1ed; --rule:#e6e5e0; --ink:#0b0b0b; --ink-2:#52514e;
-    --pick:#e4eefb; --pick-edge:#2a78d6; --danger:#a12622; --good:#1f7a3a; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#1a1a19; --panel:#252523; --rule:#31302d; --ink:#f0efec;
-    --ink-2:#c3c2b7; --pick:#1d2f47; --pick-edge:#3987e5; --danger:#f08a85; --good:#6cc287; } }
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--ink);
-    font: 14px/1.45 "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
-  header { display:flex; align-items:baseline; gap:20px; padding:16px 24px; border-bottom:1px solid var(--rule); }
-  header h1 { font-size:17px; font-weight:650; margin:0; }
-  header nav a { color:var(--ink-2); margin-right:14px; text-decoration:none; }
-  header nav a[aria-current] { color:var(--ink); font-weight:600; }
   main { padding:20px 24px 48px; max-width:1360px; }
   h2 { font-size:22px; font-weight:650; margin:0; letter-spacing:-.01em; }
   .sub { color:var(--ink-2); margin:4px 0 0; max-width:75ch; }
@@ -27,7 +17,6 @@
   button.primary { background:var(--pick-edge); border-color:var(--pick-edge); color:#fff; }
   button.quiet { border-color:transparent; color:var(--ink-2); padding:4px 8px; }
   button.danger { color:var(--danger); }
-  :focus-visible { outline:2px solid var(--pick-edge); outline-offset:1px; }
   input, select, textarea { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--rule);
     border-radius:7px; padding:7px 10px; width:100%; }
   label { display:block; font-size:12.5px; color:var(--ink-2); margin:12px 0 4px; }
@@ -127,27 +116,13 @@
     </div>
   </form>
 </dialog>
+<script src="/static/ui.js"></script>
 <script src="/sdk.js"></script>
 <script>
 (async function () {
-  const $ = id => document.getElementById(id);
-  const el = (tag, attrs = {}, ...kids) => {
-    const n = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs)) {
-      if (v === null || v === undefined || v === false) continue;
-      k.startsWith('on') ? n.addEventListener(k.slice(2), v) : n.setAttribute(k, v === true ? '' : v);
-    }
-    n.append(...kids.flat().filter(k => k !== null && k !== undefined && k !== false));
-    return n;
-  };
+  const { $, el } = ui;
   const app = $('app');
-  async function api(path, body) {
-    const res = await fetch(path, body === undefined ? {} : {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || res.statusText);
-    return data;
-  }
+  const api = (path, body) => body === undefined ? ui.get(path) : ui.post(path, body);
 
   let model;
   try { model = await otab.model(); }

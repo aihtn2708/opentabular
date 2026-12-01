@@ -1,0 +1,14 @@
+/* Shared by the explorer, dashboards and data pages served by `otab serve`. */
+:root { color-scheme: light dark; --bg:#fcfcfb; --panel:#f2f1ed; --rule:#e6e5e0; --ink:#0b0b0b; --ink-2:#52514e;
+  --pick:#e4eefb; --pick-edge:#2a78d6; --danger:#a12622; --good:#1f7a3a; }
+@media (prefers-color-scheme: dark) { :root { --bg:#1a1a19; --panel:#252523; --rule:#31302d; --ink:#f0efec;
+  --ink-2:#c3c2b7; --pick:#1d2f47; --pick-edge:#3987e5; --danger:#f08a85; --good:#6cc287; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--ink);
+  font: 14px/1.45 "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+:focus-visible { outline:2px solid var(--pick-edge); outline-offset:1px; }
+/* The page header with the links between pages. */
+header { display:flex; align-items:baseline; gap:20px; padding:16px 24px; border-bottom:1px solid var(--rule); }
+header h1 { font-size:17px; font-weight:650; margin:0; }
+header nav a { color:var(--ink-2); margin-right:14px; text-decoration:none; }
+header nav a[aria-current] { color:var(--ink); font-weight:600; }

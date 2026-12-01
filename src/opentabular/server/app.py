@@ -2,6 +2,7 @@
 
     GET  /                     metrics explorer (built in)
     GET  /sdk.js               the JavaScript client used by data apps
+    GET  /static/base.css, /static/ui.js   shared by the built-in pages
     GET  /apps/<name>          a data app: <project>/apps/<name>.html
     GET  /api/model            catalogue: tables, columns, measures, apps
     POST /api/query            run a semantic query (JSON body)
@@ -12,7 +13,7 @@
     GET  /dashboards[/<name>]  no-code dashboards: view, filter, build (building: editors)
     GET  /api/dashboards       the dashboards in dashboards/*.yml
     GET  /api/dashboards/<n>   one dashboard's definition
-    POST /api/dashboards/<n>/run   every tile's rows: {"filters": ["Product[Category] IN {\"Bikes\"}"]}
+    POST /api/dashboards/<n>/run   every tile's rows: {"filters": ["Product[Category] IN {"Bikes"}"]}
     POST /api/dashboards/<n>   save a dashboard: {"dashboard": {...}, "original": "<old name>"} (editors)
     POST /api/dashboards/<n>/delete  delete a dashboard (editors)
     GET  /api/values?column=Product[Category]   a column's values, for a slicer
@@ -49,15 +50,11 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
-import hashlib
 import hmac
 import json
-import os
 import re
 import sys
-import threading
 import time
-from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
@@ -65,10 +62,10 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from opentabular.admin import history
-from opentabular.engine import CompileError, Query
+from opentabular.engine import CompileError
 from opentabular.model.tmdl import TmdlError
 from opentabular.project import Project, ProjectError
-from opentabular.security import Identity, SecurityError, load_users, verify_password
+from opentabular.security import Identity, SecurityError, load_users
 from opentabular.selfservice import ask as asking
 from opentabular.selfservice import dashboards
 from opentabular.selfservice.editing import (
@@ -80,147 +77,18 @@ from opentabular.selfservice.editing import (
     save_measure,
     save_upload,
 )
+from opentabular.server.api import run_dax, run_query
+from opentabular.server.auth import SignInGuard
+from opentabular.server.holder import ProjectHolder
+from opentabular.server.mcp import MAX_ROWS, _jsonable
 
-MAX_ROWS = 5000
+# Files shared by the built-in pages.
+_STATIC = {"base.css": "text/css; charset=utf-8", "ui.js": "text/javascript; charset=utf-8"}
 _APP_NAME = re.compile(r"^[\w-]+$")
-
-
-def _jsonable(v: Any) -> Any:
-    if isinstance(v, Decimal):
-        return float(v)
-    if isinstance(v, (dt.date, dt.datetime, dt.time)):
-        return v.isoformat()
-    return v
 
 
 def _asset(name: str) -> bytes:
     return resources.files("opentabular.server").joinpath("web", name).read_bytes()
-
-
-class ProjectHolder:
-    """Holds the loaded project and reloads it when its files change."""
-
-    def __init__(self, path: str | Path):
-        self.path = Path(path)
-        self.lock = threading.Lock()
-        self.project = Project.load(self.path)
-        self.signature = self._signature()
-
-    def _signature(self) -> tuple:
-        root = self.project.root
-        files = list(root.rglob("*.tmdl")) + list(root.glob("*.yml")) + list(root.glob("*.yaml"))
-        return tuple(sorted((str(f), f.stat().st_mtime_ns) for f in files if f.is_file()))
-
-    def get(self) -> Project:
-        """Call with the lock held."""
-        sig = self._signature()
-        if sig != self.signature:
-            self.project = Project.load(self.path)  # raises if the edit broke the model
-            self.signature = sig
-        return self.project
-
-    def apps(self) -> list[str]:
-        folder = self.project.root / "apps"
-        return sorted(p.stem for p in folder.glob("*.html")) if folder.is_dir() else []
-
-
-def run_query(project: Project, body: dict, allow_adhoc: bool, identity: Identity | None = None) -> dict:
-    def pick(*names: str, default=None):
-        for n in names:
-            if n in body and body[n] is not None:
-                return body[n]
-        return default
-
-    limit = pick("limit")
-    limit = MAX_ROWS if limit is None else max(0, min(int(limit), MAX_ROWS))
-    q = Query(
-        measures=list(pick("measures", default=[])),
-        group_by=list(pick("group_by", "groupBy", default=[])),
-        filters=list(pick("filters", default=[])),
-        order_by=list(pick("order_by", "orderBy", default=[])),
-        limit=limit + 1,
-    )
-    started = time.perf_counter()
-    result = project.run(q, allow_adhoc_measures=allow_adhoc, identity=identity)
-    return {
-        "columns": [
-            {"name": c.name, "kind": c.kind, "format": c.format_string, "source": c.source,
-             "trust": c.trust, "owner": c.owner}
-            for c in result.meta
-        ],
-        "rows": [[_jsonable(v) for v in r] for r in result.rows[:limit]],
-        "truncated": len(result.rows) > limit,
-        "sql": result.sql,
-        "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
-    }
-
-
-def run_dax(project: Project, body: dict, allow_adhoc: bool, identity: Identity | None = None) -> dict:
-    """Answer in the shape of Power BI's executeQueries REST API, so a client
-    written for that API can be pointed here. Only the DAX query shapes listed
-    in opentabular.dax.query are accepted."""
-    queries = body.get("queries")
-    if queries is None and "query" in body:
-        queries = [{"query": body["query"]}]
-    if not isinstance(queries, list) or not queries:
-        raise ValueError('expected {"queries": [{"query": "EVALUATE ..."}]}')
-    results = []
-    for item in queries:
-        result = project.run_dax(str(item["query"]), allow_adhoc, identity)
-        rows = [dict(zip(result.columns, (_jsonable(v) for v in r))) for r in result.rows[:MAX_ROWS]]
-        results.append({"tables": [{"rows": rows}], "sql": result.sql})
-    return {"results": results}
-
-
-class SignInGuard:
-    """Remembers good sign-ins for a while, so the slow password hash runs
-    once per person rather than once per request, and slows down addresses
-    that keep failing."""
-
-    TTL = 600  # seconds a verified password is remembered
-    WINDOW, MAX_FAILURES, BLOCK = 300, 10, 300
-
-    def __init__(self) -> None:
-        self._key = os.urandom(32)
-        self._good: dict[bytes, float] = {}
-        self._failures: dict[str, list[float]] = {}
-        self._blocked: dict[str, float] = {}
-        self._lock = threading.Lock()
-
-    def _token(self, name: str, secret: str, stored: str) -> bytes:
-        return hmac.new(self._key, f"{name}\0{secret}\0{stored}".encode(), hashlib.sha256).digest()
-
-    def verify(self, name: str, secret: str, stored: str) -> bool:
-        token, now = self._token(name, secret, stored), time.monotonic()
-        with self._lock:
-            if self._good.get(token, 0) > now:
-                return True
-        if not verify_password(secret, stored):
-            return False
-        with self._lock:
-            if len(self._good) > 10_000:
-                self._good.clear()
-            self._good[token] = now + self.TTL
-        return True
-
-    def blocked(self, address: str) -> bool:
-        with self._lock:
-            until = self._blocked.get(address)
-            if until and until > time.monotonic():
-                return True
-            self._blocked.pop(address, None)
-            return False
-
-    def failed(self, address: str) -> None:
-        now = time.monotonic()
-        with self._lock:
-            recent = [t for t in self._failures.get(address, []) if t > now - self.WINDOW] + [now]
-            self._failures[address] = recent
-            if len(recent) >= self.MAX_FAILURES:
-                self._blocked[address] = now + self.BLOCK
-                self._failures.pop(address, None)
-            if len(self._failures) > 10_000:
-                self._failures.clear()
 
 
 def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", password: str | None = None,
@@ -370,6 +238,9 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                 return self._guarded(data_summary)
             if path == "/favicon.ico":
                 return self._send(204, b"", "image/x-icon")
+            if path.startswith("/static/") and path[len("/static/"):] in _STATIC:
+                name = path[len("/static/"):]
+                return self._send(200, _asset(name), _STATIC[name])
             if path == "/sdk.js":
                 return self._send(200, _asset("opentabular.js"), "text/javascript; charset=utf-8")
             if path == "/api/model":
