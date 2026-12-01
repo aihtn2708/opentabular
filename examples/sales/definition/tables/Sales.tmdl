@@ -144,9 +144,14 @@ table Sales
 		formatString: #,##0.00
 		displayFolder: Time intelligence
 
-	/// Names of the best-selling products. Uses CONCATENATEX, which the compiler does
-	/// not support yet; kept here to show how `otab validate` reports it.
-	measure 'Top Product Names' = CONCATENATEX(TOPN(3, VALUES('Product'[Product]), [Total Sales]), 'Product'[Product], ", ")
+	/// Names of the three best-selling products, best first.
+	measure 'Top Product Names' = CONCATENATEX(TOPN(3, VALUES('Product'[Product]), [Total Sales]), 'Product'[Product], ", ", [Total Sales], DESC)
+		displayFolder: Ranking
+
+	/// Revenue of the product listed before this one. Uses OFFSET, a window function the
+	/// compiler does not support yet; kept here to show how `otab validate` reports it.
+	measure 'Previous Product Sales' = CALCULATE([Total Sales], OFFSET(-1, ALLSELECTED('Product'[Product])))
+		formatString: #,##0.00
 		displayFolder: Not yet supported
 
 	column 'Order ID'

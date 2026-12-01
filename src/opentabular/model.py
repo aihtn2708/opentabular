@@ -69,6 +69,16 @@ def _annotation(annotations: dict[str, str], name: str) -> str | None:
 
 
 @dataclass
+class CalcItem:
+    """One item of a calculation group: an expression around SELECTEDMEASURE()."""
+
+    name: str
+    expression: str
+    ordinal: int = 0
+    description: str | None = None
+
+
+@dataclass
 class Table:
     name: str
     columns: dict[str, Column] = field(default_factory=dict)
@@ -80,9 +90,31 @@ class Table:
     schema_name: str | None = None
     partition_kind: str | None = None  # entity | m | calculated | ...
     partition_source: str | None = None  # raw M / DAX text, kept for reference
+    # Set when the table is a calculation group.
+    calc_items: list[CalcItem] | None = None
+    calc_precedence: int = 0
 
     def column(self, name: str) -> Column | None:
         return self.columns.get(_key(name))
+
+    @property
+    def is_calc_group(self) -> bool:
+        return self.calc_items is not None
+
+    def calc_value(self, column: Column, item: CalcItem):
+        """The value a calculation item shows in a column of its group."""
+        source = (column.source_column or column.name).casefold()
+        if source == "ordinal":
+            return item.ordinal
+        if source == "name" or column is self.calc_name_column():
+            return item.name
+        return None
+
+    def calc_name_column(self) -> Column | None:
+        for c in self.columns.values():
+            if (c.source_column or "").casefold() == "name":
+                return c
+        return next((c for c in self.columns.values() if c.data_type == "string"), None)
 
 
 @dataclass
@@ -105,6 +137,9 @@ class Role:
     name: str
     table_filters: dict[str, str] = field(default_factory=dict)  # table name -> DAX
     members: list[str] = field(default_factory=list)
+    # Object-level security: tables and columns this role cannot see.
+    hidden_tables: list[str] = field(default_factory=list)
+    hidden_columns: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -227,7 +262,10 @@ class Model:
                 elif self.table(tbl).column(col) is None:
                     issues.append(f"Relationship {r.name}: {side} '{tbl}'[{col}] does not exist")
         for role in self.roles.values():
-            for tbl in role.table_filters:
+            for tbl in list(role.table_filters) + role.hidden_tables:
                 if not self.has_table(tbl):
                     issues.append(f"Role '{role.name}': table '{tbl}' does not exist")
+            for tbl, col in role.hidden_columns:
+                if not self.has_table(tbl) or self.table(tbl).column(col) is None:
+                    issues.append(f"Role '{role.name}': column '{tbl}'[{col}] does not exist")
         return issues

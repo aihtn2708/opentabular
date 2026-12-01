@@ -213,15 +213,17 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
             if path == "/api/model":
                 who = self.identity
                 return self._guarded(lambda p: {
-                    **p.describe(), "apps": holder.apps(), "allow_adhoc": allow_adhoc,
+                    **p.describe(identity=who), "apps": holder.apps(), "allow_adhoc": allow_adhoc,
                     "viewer": None if who is None else {
                         "name": who.name, "roles": who.roles, "admin": who.admin},
                 })
             if path.startswith("/api/measures/"):
                 name = path[len("/api/measures/"):]
 
+                who = self.identity
+
                 def explain(p: Project) -> dict:
-                    info = p.explain(name)
+                    info = p.explain(name, who)
                     if info is None:
                         raise CompileError(f"unknown measure {name!r}")
                     return info
@@ -229,7 +231,8 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                 return self._guarded(explain)
             if path == "/api/search":
                 text = (parse_qs(url.query).get("q") or [""])[0]
-                return self._guarded(lambda p: {"results": p.search(text)})
+                who = self.identity
+                return self._guarded(lambda p: {"results": p.search(text, identity=who)})
             if path.startswith("/apps/"):
                 name = path[len("/apps/"):].removesuffix(".html").strip("/")
                 file = holder.project.root / "apps" / f"{name}.html"

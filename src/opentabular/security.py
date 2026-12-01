@@ -85,6 +85,28 @@ def load_users(config: dict, model: Model) -> list[User]:
     return users
 
 
+def hidden_objects(model: Model, identity: Identity | None) -> tuple[set[str], set[tuple[str, str]]]:
+    """Tables and columns this identity cannot see (object-level security).
+
+    Roles are additive, as for row-level security: an object is hidden only
+    when every role the person holds hides it."""
+    if identity is None or identity.admin or not identity.roles:
+        return set(), set()
+    roles = [model.roles.get(r.casefold()) for r in identity.roles]
+    if any(r is None for r in roles):
+        return set(), set()  # row_filters reports the unknown role
+    tables = None
+    columns = None
+    for role in roles:
+        t = {x.casefold() for x in role.hidden_tables}
+        c = {(a.casefold(), b.casefold()) for a, b in role.hidden_columns}
+        tables = t if tables is None else tables & t
+        columns = c if columns is None else columns & c
+    tables = tables or set()
+    columns = {c for c in (columns or set()) if c[0] not in tables}
+    return tables, columns
+
+
 def row_filters(model: Model, identity: Identity | None) -> dict[str, str]:
     """The DAX condition per table that this identity's queries must respect."""
     if identity is None or identity.admin:

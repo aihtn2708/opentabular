@@ -1,6 +1,6 @@
 """OpenTabular: an open semantic layer built on TMDL and DAX."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from .compiler import (  # noqa: E402
     CompileError,
