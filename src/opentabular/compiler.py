@@ -208,7 +208,17 @@ _SIMPLE_AGG = {
 _ITER_AGG = {"SUMX": "SUM", "AVERAGEX": "AVG", "MINX": "MIN", "MAXX": "MAX", "COUNTX": "COUNT"}
 _AGG_FUNCS = set(_SIMPLE_AGG) | set(_ITER_AGG) | {
     "COUNTROWS", "CALCULATE", "TOTALYTD", "TOTALQTD", "TOTALMTD", "RANKX", "SELECTEDVALUE", "HASONEVALUE",
+    "CONCATENATEX", "CLOSINGBALANCEMONTH", "CLOSINGBALANCEQUARTER", "CLOSINGBALANCEYEAR",
 }
+# Date boundaries: a filter to one date, or that date as a value.
+_BOUNDARY_FUNCS = {
+    "FIRSTDATE": ("first", "DAY"), "LASTDATE": ("last", "DAY"),
+    "STARTOFMONTH": ("startof", "MONTH"), "STARTOFQUARTER": ("startof", "QUARTER"),
+    "STARTOFYEAR": ("startof", "YEAR"), "ENDOFMONTH": ("endof", "MONTH"),
+    "ENDOFQUARTER": ("endof", "QUARTER"), "ENDOFYEAR": ("endof", "YEAR"),
+}
+_CLOSING = {"CLOSINGBALANCEMONTH": "ENDOFMONTH", "CLOSINGBALANCEQUARTER": "ENDOFQUARTER",
+            "CLOSINGBALANCEYEAR": "ENDOFYEAR"}
 _PERIOD_FUNCS = {
     "PREVIOUSDAY": ("prev", "DAY"), "PREVIOUSMONTH": ("prev", "MONTH"),
     "PREVIOUSQUARTER": ("prev", "QUARTER"), "PREVIOUSYEAR": ("prev", "YEAR"),
@@ -218,13 +228,13 @@ _PERIOD_FUNCS = {
 _TIME_FUNCS = {
     "SAMEPERIODLASTYEAR", "DATEADD", "DATESYTD", "DATESQTD", "DATESMTD", "DATESINPERIOD",
     "PARALLELPERIOD",
-} | set(_PERIOD_FUNCS)
+} | set(_PERIOD_FUNCS) | set(_BOUNDARY_FUNCS)
 _UNITS = {"YEAR", "QUARTER", "MONTH", "DAY"}
 _KNOWN_UNSUPPORTED = {
-    "CROSSFILTER", "ALLSELECTED", "TREATAS",
-    "VALUES", "DISTINCT", "SUMMARIZE", "SUMMARIZECOLUMNS", "ADDCOLUMNS", "TOPN",
-    "EARLIER", "LOOKUPVALUE", "CONCATENATEX",
-    "FIRSTDATE", "LASTDATE", "CALCULATETABLE", "GENERATE", "CROSSJOIN",
+    "CROSSFILTER", "VALUES", "DISTINCT", "SUMMARIZE", "SUMMARIZECOLUMNS", "ADDCOLUMNS",
+    "EARLIER", "LOOKUPVALUE", "CALCULATETABLE", "GENERATE", "CROSSJOIN",
+    "OFFSET", "INDEX", "WINDOW", "OPENINGBALANCEMONTH", "OPENINGBALANCEQUARTER", "OPENINGBALANCEYEAR",
+    "LASTNONBLANK", "FIRSTNONBLANK", "LASTNONBLANKVALUE", "FIRSTNONBLANKVALUE",
 }
 
 _PURE_FUNCS = {
@@ -239,7 +249,7 @@ SUPPORTED_FUNCTIONS = sorted(
     _AGG_FUNCS | _TIME_FUNCS | _PURE_FUNCS
     | {"ALL", "REMOVEFILTERS", "ALLEXCEPT", "KEEPFILTERS", "FILTER", "RELATED",
        "VALUES", "DISTINCT", "SUMMARIZE", "TOPN", "USERELATIONSHIP", "DATESBETWEEN",
-       "ISINSCOPE", "ISFILTERED"}
+       "ISINSCOPE", "ISFILTERED", "ALLSELECTED", "TREATAS", "ADDCOLUMNS", "CROSSJOIN"}
 )
 
 
@@ -604,6 +614,26 @@ class QueryCompiler:
                 return "TRUE" if filtered else "FALSE"
             if name == "RANKX":
                 return self._rankx(node, ctx, env, stack)
+            if name == "CONCATENATEX":
+                return self._concatenatex(node, ctx, env, stack)
+            if name in _CLOSING:
+                if len(node.args) not in (2, 3):
+                    raise CompileError(f"{name} takes 2 or 3 arguments")
+                end = A.Call(_CLOSING[name], (node.args[1],))
+                return rec(A.Call("CALCULATE", (node.args[0], end) + tuple(node.args[2:])))
+            if name in _BOUNDARY_FUNCS:
+                self._arity(node, 1)
+                col = self.model.column(*self._date_col(node.args[0], name))
+                kind, unit = _BOUNDARY_FUNCS[name]
+                ref = A.ColumnRef(col.table, col.name)
+                if kind in ("first", "startof"):
+                    value = self._simple_agg("MIN", A.Call("MIN", (ref,)), ctx)
+                    return value if kind == "first" else self.d.date_trunc(unit, value)
+                value = self._simple_agg("MAX", A.Call("MAX", (ref,)), ctx)
+                if kind == "last":
+                    return value
+                start = self.d.date_add(self.d.date_trunc(unit, value), 1, unit)
+                return self.d.date_add(start, -1, "DAY")
         return self._pure(node, rec)
 
     def _measure_ref(self, m: Measure, ctx: Ctx, stack: tuple[str, ...]) -> str:
@@ -690,12 +720,26 @@ class QueryCompiler:
         if node.name in ("VALUES", "DISTINCT") and len(node.args) == 1:
             cols = columns(node.args)
             return (cols, None, ctx) if cols else None
-        if node.name == "ALL" and node.args:
+        if node.name in ("ALL", "ALLSELECTED") and node.args:
             cols = columns(node.args)
             if not cols:
                 return None
             keys = frozenset((_k(c.table), _k(c.name)) for c in cols)
+            if node.name == "ALLSELECTED":
+                return cols, None, self._selected(ctx, frozenset(), keys, False)
             return cols, None, self._remove(ctx, columns=keys)
+        if node.name == "CROSSJOIN" and len(node.args) >= 2:
+            cols_all: list[Column] = []
+            cond_all: A.Node | None = None
+            for part in node.args:
+                got = self._column_iter(part, ctx)
+                if got is None:
+                    return None
+                part_cols, part_cond, ctx = got
+                cols_all += part_cols
+                if part_cond is not None:
+                    cond_all = part_cond if cond_all is None else A.Binary("&&", cond_all, part_cond)
+            return cols_all, cond_all, ctx
         if node.name == "SUMMARIZE" and len(node.args) >= 2:
             table = self._table_of(node.args[0])
             cols = columns(node.args[1:])
@@ -757,9 +801,10 @@ class QueryCompiler:
         while isinstance(node, A.Call) and node.name == "FILTER" and len(node.args) == 2:
             conds.append(node.args[1])
             node = node.args[0]
-        remove = False
-        if isinstance(node, A.Call) and node.name in ("ALL", "VALUES", "DISTINCT") and len(node.args) == 1:
-            remove = node.name == "ALL"
+        remove = selected = False
+        if isinstance(node, A.Call) and node.name in ("ALL", "ALLSELECTED", "VALUES", "DISTINCT") \
+                and len(node.args) == 1:
+            remove, selected = node.name == "ALL", node.name == "ALLSELECTED"
             node = node.args[0]
         table = self._table_of(node)
         if table is None:
@@ -773,6 +818,8 @@ class QueryCompiler:
                 raise UnsupportedError(f"'{table.name}' has no columns to iterate")
         if remove:
             ctx = self._remove(ctx, tables=self.model.expanded(table.name))
+        if selected:
+            ctx = self._selected(ctx, self.model.expanded(table.name), frozenset(), False)
         reach = self.model.paths_from(table.name)
         exprs = [self._qualify(e, table) for e in exprs]
         conds = [self._qualify(c, table) for c in conds]
@@ -790,9 +837,13 @@ class QueryCompiler:
             cond = c if cond is None else A.Binary("&&", cond, c)
         return cols, cond, ctx, exprs, len(ident), table
 
-    def _iter_plan(self, src: A.Node, ctx: Ctx, expr: A.Node, env: dict[str, _Var] | None = None) -> dict | None:
+    def _iter_plan(self, src: A.Node, ctx: Ctx, expr: A.Node, env: dict[str, _Var] | None = None,
+                   extra: list[A.Node] | None = None, force: bool = False) -> dict | None:
         """Decide whether an iterator needs an inner query. Returns None when
         the plain row-by-row path (no measures involved) is enough."""
+        src, added = self._strip_added(src)
+        expr = self._subst(expr, added)
+        extra = [self._subst(e, added) for e in (extra or [])]
         top = None
         order: A.Node | None = None
         if isinstance(src, A.Call) and src.name == "TOPN":
@@ -804,7 +855,7 @@ class QueryCompiler:
             order = src.args[2]
             asc = len(src.args) == 4 and self._is_ascending(src.args[3])
             top, src = (n, asc), src.args[1]
-        exprs = [expr] + ([order] if order is not None else [])
+        exprs = [expr] + ([order] if order is not None else []) + extra
         it = self._column_iter(src, ctx)
         if it is not None:
             cols, cond, ctx2 = it
@@ -814,7 +865,7 @@ class QueryCompiler:
             while isinstance(probe, A.Call) and probe.name == "FILTER" and len(probe.args) == 2:
                 conds.append(probe.args[1])
                 probe = probe.args[0]
-            if top is None and not any(
+            if top is None and not force and not any(
                 self._needs_transition(e) or self._uses_aggregated_var(e, env or {}) for e in exprs + conds
             ):
                 return None
@@ -830,7 +881,7 @@ class QueryCompiler:
                         f"TOPN over the rows of '{table.name}', which has no key column, is not supported")
                 # Identical rows form one group: count them, to weight the group.
                 weight = A.Call("CALCULATE", (A.Call("COUNTROWS", (A.TableRef(table.name),)),))
-                if order is None:
+                if len(exprs) == 1:
                     exprs = exprs + [A.Num("0")]  # keeps the weight in the third column
                 exprs = exprs + [weight]
                 weighted = True
@@ -929,12 +980,37 @@ class QueryCompiler:
                           plan.get("weighted", False), plan.get("params", ()))
         return f'"{self._register(leaf)}"."v"'
 
+    def _concatenatex(self, node: A.Call, ctx: Ctx, env: dict[str, _Var], stack: tuple[str, ...]) -> str:
+        """CONCATENATEX(table, expr [, delimiter [, order expr [, ASC|DESC]]])."""
+        if not 2 <= len(node.args) <= 5:
+            raise CompileError("CONCATENATEX takes 2 to 5 arguments")
+        sep = node.args[2] if len(node.args) > 2 else A.Str("")
+        if isinstance(sep, A.Call) and sep.name == "BLANK":
+            sep = A.Str("")
+        if not self._const_with(sep, env):
+            raise UnsupportedError("CONCATENATEX needs a fixed delimiter")
+        sep_sql = self._pure(self._inline_consts(sep, env), lambda n: self._scalar(n, ctx, env, stack))
+        order = node.args[3] if len(node.args) > 3 else None
+        desc = len(node.args) > 4 and not self._is_ascending(node.args[4])
+        plan = self._iter_plan(node.args[0], ctx, node.args[1], env, [order] if order is not None else None,
+                               force=order is not None)
+        if plan is not None:
+            # The order expression follows TOPN's own order column when there is one.
+            by = None if order is None else ("w" if plan["top"] else "o")
+            plan["params"] = (sep_sql, by, desc)
+            return self._nested("CONCAT", plan, env, stack)
+        base, row_filters, ctx2 = self._table_arg(node.args[0], ctx, env)
+        expr = self._rowify(node.args[1], base, env, {})
+        return self._leaf("CONCAT", base, expr, row_filters, ctx2, (sep_sql,))
+
     def _rankx(self, node: A.Call, ctx: Ctx, env: dict[str, _Var], stack: tuple[str, ...]) -> str:
         """RANKX(table, expr [, value [, order [, ties]]]): one plus the number
         of rows of `table` whose expr beats the current value."""
         if not 2 <= len(node.args) <= 5:
             raise CompileError("RANKX takes 2 to 5 arguments")
         args = list(node.args) + [A.Call("BLANK", ())] * (5 - len(node.args))
+        args[0], added = self._strip_added(args[0])
+        args[1] = self._subst(args[1], added)
         blank = lambda n: isinstance(n, A.Call) and n.name == "BLANK"  # noqa: E731
         it = self._column_iter(args[0], ctx)
         if it is not None:
@@ -1290,6 +1366,7 @@ class QueryCompiler:
         adds: list[Filter] = []
         time: list[tuple[ColKey, TimeOp]] = []
         userel: set[str] = set()
+        selected: list[tuple[frozenset[str], frozenset[ColKey], bool]] = []
 
         def removal_targets(args: tuple[A.Node, ...], fn: str) -> None:
             nonlocal rm_all
@@ -1325,6 +1402,9 @@ class QueryCompiler:
                 name = arg.name
                 if name in ("ALL", "REMOVEFILTERS"):
                     removal_targets(arg.args, name)
+                    return
+                if name == "ALLSELECTED":
+                    selected.append(self._removal_spec(arg.args, name))
                     return
                 if name == "ALLEXCEPT":
                     if len(arg.args) < 2 or self._table_of(arg.args[0]) is None:
@@ -1431,6 +1511,8 @@ class QueryCompiler:
             classify(arg, True)
 
         new = self._remove(ctx, frozenset(rm_tables), frozenset(rm_cols), rm_all, frozenset(keep))
+        for spec in selected:
+            new = self._selected(new, *spec)
         if new.time_ops and new.time_col is not None:
             if any(new.time_col[0] in f.tables for f in adds):
                 raise UnsupportedError(
@@ -1467,6 +1549,7 @@ class QueryCompiler:
         data that appear in that cell's set."""
         top = None
         cond: A.Node | None = None
+        node, _ = self._strip_added(node)
         src = node
         if isinstance(node, A.Call) and node.name == "TOPN":
             n = self._int_literal(node.args[0])
@@ -1521,6 +1604,85 @@ class QueryCompiler:
             # Over VALUES or the visible rows, the set is already within the
             # current filter, so replacing that filter equals keeping it.
         return Filter(colkeys, A.InSet(name, pairs, key_pairs))
+
+    def _selected(self, ctx: Ctx, tables: frozenset[str], columns: frozenset[ColKey], everything: bool) -> Ctx:
+        """ALLSELECTED: remove the filters and the grouping on the targets,
+        then restore the query's own filters on them. A query here is like
+        SUMMARIZECOLUMNS, whose filters are the selection."""
+        if self.row_cols:
+            raise UnsupportedError("ALLSELECTED inside an iterator is not supported yet")
+        new = self._remove(ctx, tables, columns, everything)
+
+        def covered(f: Filter) -> bool:
+            return all(everything or t in tables or (t, c) in columns for t, c in f.columns)
+
+        back = tuple(f for f in self.query_filters if covered(f) and f not in new.filters)
+        return replace(new, filters=new.filters + back)
+
+    def _removal_spec(self, args: tuple[A.Node, ...], fn: str) -> tuple[frozenset[str], frozenset[ColKey], bool]:
+        if not args:
+            return frozenset(), frozenset(), True
+        tables: set[str] = set()
+        cols: set[ColKey] = set()
+        for a in args:
+            t = self._table_of(a)
+            if t is not None:
+                tables.update(self.model.expanded(t.name))
+                continue
+            c = self._resolve_colref(a) if isinstance(a, A.ColumnRef) else None
+            if not isinstance(c, Column):
+                raise CompileError(f"{fn} expects tables or columns")
+            cols.add((_k(c.table), _k(c.name)))
+        return frozenset(tables), frozenset(cols), False
+
+    def _strip_added(self, node: A.Node) -> tuple[A.Node, dict[str, A.Node]]:
+        """Remove columns added with ADDCOLUMNS or SUMMARIZE(..., "name", expr)
+        from a table expression. They are evaluated in the same row context as
+        the iterator, so a reference [name] can be replaced by its expression."""
+        if not isinstance(node, A.Call):
+            return node, {}
+        args = node.args
+        if node.name == "ADDCOLUMNS" and len(args) >= 3 and len(args) % 2 == 1:
+            inner, added = self._strip_added(args[0])
+            for k in range(1, len(args), 2):
+                if not isinstance(args[k], A.Str):
+                    raise CompileError("ADDCOLUMNS expects \"Name\", <expression> pairs")
+                added[_k(args[k].value)] = self._subst(args[k + 1], added)
+            return inner, added
+        if node.name == "SUMMARIZE":
+            first = next((k for k, a in enumerate(args) if isinstance(a, A.Str)), None)
+            if first is None:
+                return node, {}
+            rest = args[first:]
+            if len(rest) % 2:
+                raise CompileError("SUMMARIZE expects \"Name\", <expression> pairs after the columns")
+            return A.Call("SUMMARIZE", args[:first]), {
+                _k(rest[k].value): rest[k + 1] for k in range(0, len(rest), 2)}
+        if node.name == "FILTER" and len(args) == 2:
+            inner, added = self._strip_added(args[0])
+            return A.Call("FILTER", (inner, self._subst(args[1], added))), added
+        if node.name == "TOPN" and len(args) >= 3:
+            inner, added = self._strip_added(args[1])
+            return A.Call("TOPN", (args[0], inner, self._subst(args[2], added)) + args[3:]), added
+        return node, {}
+
+    def _subst(self, node: A.Node, added: dict[str, A.Node]) -> A.Node:
+        if not added:
+            return node
+        rec = lambda n: self._subst(n, added)  # noqa: E731
+        if isinstance(node, A.BareRef) and _k(node.name) in added:
+            return added[_k(node.name)]
+        if isinstance(node, A.Call):
+            return A.Call(node.name, tuple(rec(a) for a in node.args))
+        if isinstance(node, A.Unary):
+            return A.Unary(node.op, rec(node.operand))
+        if isinstance(node, A.Binary):
+            return A.Binary(node.op, rec(node.left), rec(node.right))
+        if isinstance(node, A.SetLiteral):
+            return A.SetLiteral(tuple(rec(a) for a in node.items))
+        if isinstance(node, A.VarBlock):
+            return A.VarBlock(tuple((n, rec(e)) for n, e in node.vars), rec(node.body))
+        return node
 
     def _date_col(self, node: A.Node, fn: str) -> ColKey:
         if not isinstance(node, A.ColumnRef):
@@ -1578,6 +1740,10 @@ class QueryCompiler:
         if name in _PERIOD_FUNCS:
             self._arity(call, 1)
             kind, unit = _PERIOD_FUNCS[name]
+            return self._date_col(args[0], name), TimeOp(kind, 0, unit)
+        if name in _BOUNDARY_FUNCS:
+            self._arity(call, 1)
+            kind, unit = _BOUNDARY_FUNCS[name]
             return self._date_col(args[0], name), TimeOp(kind, 0, unit)
         if name == "PARALLELPERIOD":
             self._arity(call, 3)
@@ -1695,8 +1861,8 @@ class QueryCompiler:
             if agg is None:
                 raise UnsupportedError("this aggregation over the rows of a table without a key is not supported")
         elif leaf.agg == "CONCAT":
-            sep, by_o, desc = leaf.params
-            order = '"n"."o"' if by_o else '"n"."v"'
+            sep, by, desc = leaf.params
+            order = f'"n"."{by}"' if by else '"n"."v"'
             agg = (f'STRING_AGG(CAST("n"."v" AS VARCHAR), {sep} '
                    f'ORDER BY {order} {"DESC" if desc else "ASC"}, "n"."v")')
         else:
@@ -1802,6 +1968,8 @@ class QueryCompiler:
             "DCOUNT_NB": f"NULLIF(COUNT(DISTINCT {x}), 0)",
             "COUNTROWS": "NULLIF(COUNT(*), 0)",
             "ONEVALUE": f"CASE WHEN COUNT(DISTINCT {x}) = 1 THEN MIN({x}) END",
+            "CONCAT": (f"STRING_AGG(CAST({x} AS VARCHAR), {leaf.params[0]} ORDER BY CAST({x} AS VARCHAR))"
+                       if leaf.params else ""),
             "HASONE": f"(COUNT(DISTINCT {x}) = 1)",
         }[leaf.agg]
         select.append(f'{agg} AS "v"')
@@ -1867,6 +2035,15 @@ class QueryCompiler:
             elif rng.kind == "next":  # the whole period after the one holding the last date
                 start = d.date_add(d.date_trunc(rng.unit, last), 1, rng.unit)
                 cond = f"{date_sql} >= {start} AND {date_sql} < {d.date_add(start, 1, rng.unit)}"
+            elif rng.kind == "first":
+                cond = f"{date_sql} = {first}"
+            elif rng.kind == "last":
+                cond = f"{date_sql} = {last}"
+            elif rng.kind == "startof":
+                cond = f"{date_sql} = {d.date_trunc(rng.unit, first)}"
+            elif rng.kind == "endof":
+                end = d.date_add(d.date_add(d.date_trunc(rng.unit, last), 1, rng.unit), -1, "DAY")
+                cond = f"{date_sql} = {end}"
             else:  # parallel: whole periods, moved by n
                 cond = (
                     f"{date_sql} >= {d.date_add(d.date_trunc(rng.unit, first), rng.n, rng.unit)} AND "

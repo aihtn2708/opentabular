@@ -123,6 +123,16 @@ def test_filters_ad_hoc_measures_and_security_match(tiny, pg_tiny):
         Query(["X = VAR avg = [Avg Qty] RETURN COUNTROWS(FILTER(Sales, Sales[Qty] > avg))"], ["'Date'[Year]"]),
         Query(["X = SUMX(Sales, [Total])", "Y = AVERAGEX(Sales, [Qty])"], ["Product[Category]"]),
         Query(["X = SUMX(VALUES('Date'[Year]), CALCULATE([Total], FILTER(VALUES(Product[Name]), [Total] > 250)))"]),
+        Query(["X = CALCULATE([Total], ALLSELECTED(Product))", "Y = MAXX(ALLSELECTED(Product[Name]), [Total])"],
+              ["Product[Name]"], ['Product[Color] = "Red"']),
+        Query(['X = SUMX(ADDCOLUMNS(VALUES(Product[Category]), "@t", [Total]), [@t] * 2)',
+               "Y = MAXX(CROSSJOIN(VALUES(Product[Color]), VALUES('Date'[Year])), [Total])"]),
+        Query(['X = CONCATENATEX(VALUES(Product[Name]), Product[Name], ", ")',
+               'Y = CONCATENATEX(TOPN(2, VALUES(Product[Name]), [Total]), Product[Name], "|", [Total], DESC)',
+               'Z = CONCATENATEX(Product, Product[Color], "")'], ["'Date'[Year]"]),
+        Query(["X = CLOSINGBALANCEMONTH([Total], 'Date'[Date])", "Y = CALCULATE([Total], STARTOFMONTH('Date'[Date]))",
+               "F = FIRSTDATE('Date'[Date])", "E = ENDOFMONTH('Date'[Date])", "S = STARTOFQUARTER('Date'[Date])"],
+              ["'Date'[Year]", "'Date'[MonthNo]"]),
     ]
     for q in cases:
         assert_same(tiny, pg_tiny, q)
@@ -138,7 +148,7 @@ def test_filters_ad_hoc_measures_and_security_match(tiny, pg_tiny):
     (["Customer[Country]", "Product[Product]"], ['Sales[Channel] = "Online"']),
 ])
 def test_every_example_measure_matches_duckdb(sales, pg_sales, group_by, filters):
-    names = [m.name for m in sales.model.all_measures() if m.name != "Top Product Names"]
+    names = [m.name for m in sales.model.all_measures() if m.name != "Previous Product Sales"]
     assert_same(sales, pg_sales, Query(names, group_by, filters))
 
 
