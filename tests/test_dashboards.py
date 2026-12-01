@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from opentabular import Project
-from opentabular import dashboards as d
+from opentabular.selfservice import dashboards as d
 
 ROOT = Path(__file__).resolve().parents[1]
 

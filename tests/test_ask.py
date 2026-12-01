@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from opentabular import Project, Query
-from opentabular.ask import AskError, ask, catalogue, interpret
+from opentabular.selfservice.ask import AskError, ask, catalogue, interpret
 from opentabular.security import Identity
 
 ROOT = Path(__file__).resolve().parents[1]

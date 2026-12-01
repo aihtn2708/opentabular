@@ -64,13 +64,22 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .compiler import CompileError, Query
-from . import ask as asking
-from . import dashboards, history
-from .editing import ChangeRefused, can_edit, data_summary, preview_measure, remove_measure, save_measure, save_upload
-from .project import Project, ProjectError
-from .security import Identity, SecurityError, load_users, verify_password
-from .tmdl import TmdlError
+from opentabular.admin import history
+from opentabular.engine import CompileError, Query
+from opentabular.model.tmdl import TmdlError
+from opentabular.project import Project, ProjectError
+from opentabular.security import Identity, SecurityError, load_users, verify_password
+from opentabular.selfservice import ask as asking
+from opentabular.selfservice import dashboards
+from opentabular.selfservice.editing import (
+    ChangeRefused,
+    can_edit,
+    data_summary,
+    preview_measure,
+    remove_measure,
+    save_measure,
+    save_upload,
+)
 
 MAX_ROWS = 5000
 _APP_NAME = re.compile(r"^[\w-]+$")
@@ -85,7 +94,7 @@ def _jsonable(v: Any) -> Any:
 
 
 def _asset(name: str) -> bytes:
-    return resources.files("opentabular").joinpath("web", name).read_bytes()
+    return resources.files("opentabular.server").joinpath("web", name).read_bytes()
 
 
 class ProjectHolder:

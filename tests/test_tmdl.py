@@ -1,6 +1,6 @@
 import pytest
 
-from opentabular.tmdl import TmdlError, build_model, parse_tmdl
+from opentabular.model.tmdl import TmdlError, build_model, parse_tmdl
 
 TABLE = """
 /// Fact table.

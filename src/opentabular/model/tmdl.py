@@ -18,7 +18,15 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .model import CalcItem, Column, Measure, Model, Relationship, Role, Table
+from opentabular.model import (
+    CalcItem,
+    Column,
+    Measure,
+    Model,
+    Relationship,
+    Role,
+    Table,
+)
 
 
 class TmdlError(Exception):

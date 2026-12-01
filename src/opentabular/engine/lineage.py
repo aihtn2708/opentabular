@@ -5,9 +5,9 @@ for measures the compiler cannot translate yet.
 """
 from __future__ import annotations
 
-from .dax import DaxSyntaxError, parse_dax
-from .dax import ast as A
-from .model import Measure, Model
+from opentabular.dax import DaxSyntaxError, parse_dax
+from opentabular.dax import ast as A
+from opentabular.model import Measure, Model
 
 _ROW_FUNCS = {"SUMX", "AVERAGEX", "MINX", "MAXX", "COUNTX", "FILTER", "RANKX", "ADDCOLUMNS", "TOPN"}
 

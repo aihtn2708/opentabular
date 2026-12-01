@@ -30,7 +30,7 @@ import hmac
 import os
 from dataclasses import dataclass, field
 
-from .model import Model
+from opentabular.model import Model
 
 _ALGO = "pbkdf2_sha256"
 _ITERATIONS = 600_000

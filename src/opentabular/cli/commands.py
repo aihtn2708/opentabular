@@ -7,10 +7,10 @@ from pathlib import Path
 
 import click
 
-from . import __version__
-from .compiler import CompileError, Query, SUPPORTED_FUNCTIONS
-from .project import Project, ProjectError
-from .tmdl import TmdlError
+from opentabular import __version__
+from opentabular.engine import SUPPORTED_FUNCTIONS, CompileError, Query
+from opentabular.model.tmdl import TmdlError
+from opentabular.project import Project, ProjectError
 
 
 def _load(path: str) -> Project:
@@ -58,7 +58,7 @@ query_options = [
 
 
 def _identity(roles, user):
-    from .security import Identity
+    from opentabular.security import Identity
 
     return Identity(user, list(roles)) if roles or user else None
 
@@ -136,7 +136,7 @@ def describe(project_path: str, as_json: bool) -> None:
                    "bigquery, databricks, redshift, clickhouse, mysql). Needs the 'dialects' extra.")
 def sql(project_path, measures, group_by, filters, order_by, limit, roles, user, dialect) -> None:
     """Print the SQL a semantic query compiles to."""
-    from .dialects import DialectError, transpile
+    from opentabular.engine.transpile import DialectError, transpile
 
     project = _load(project_path)
     try:
@@ -153,7 +153,7 @@ def init(directory: str) -> None:
     """Create a starter project: model, data, a metric test and an app."""
     from pathlib import Path
 
-    from .scaffold import init_project
+    from opentabular.scaffold import init_project
 
     try:
         written = init_project(Path(directory))
@@ -174,7 +174,7 @@ def agent() -> None:
 @project_option
 def agent_setup_cmd(project_path: str) -> None:
     """Write AGENTS.md and agent skills for modelling and building apps."""
-    from .scaffold import agent_setup
+    from opentabular.scaffold import agent_setup
 
     project = _load(project_path)
     for path in agent_setup(project.root):
@@ -228,7 +228,7 @@ def test(project_path: str, files: tuple[str, ...]) -> None:
     """Run the project's metric tests (tests/*.yml)."""
     from pathlib import Path
 
-    from .testing import run_tests
+    from opentabular.metric_tests import run_tests
 
     project = _load(project_path)
     try:
@@ -248,7 +248,7 @@ def test(project_path: str, files: tuple[str, ...]) -> None:
 @click.option("--user", default=None, help="Viewer name, returned by USERNAME() in role filters.")
 def mcp(project_path: str, roles: tuple[str, ...], user: str | None) -> None:
     """Serve the model to AI clients over MCP (stdio)."""
-    from .mcp_server import serve
+    from opentabular.server.mcp import serve
 
     project = _load(project_path)
     try:
@@ -280,12 +280,13 @@ def serve(project_path: str, host: str, port: int, allow_adhoc: bool, user: str,
     import logging
     import signal
     import threading
-    from .security import Identity, SecurityError
-    from .server import make_server
+
+    from opentabular.security import Identity, SecurityError
+    from opentabular.server import make_server
 
     root = Path(project_path)
     if not (root / "opentabular.yml").exists() and (not root.exists() or not any(root.iterdir())):
-        from .ingest import ensure_project
+        from opentabular.selfservice.ingest import ensure_project
 
         ensure_project(root)
         click.echo(f"Started an empty project in {root.resolve()}: open /data to add your files.")
@@ -309,7 +310,7 @@ def serve(project_path: str, host: str, port: int, allow_adhoc: bool, user: str,
     click.echo(f"Data:      http://{host}:{port}/data")
     for app in server.holder.apps():
         click.echo(f"App:       http://{host}:{port}/apps/{app}")
-    from .history import settings as history_settings
+    from opentabular.admin.history import settings as history_settings
 
     git = history_settings(project.config)
     if git["commit"]:
@@ -379,7 +380,8 @@ def search(project_path: str, text: str) -> None:
 @click.option("--json", "as_json", is_flag=True, help="Print the answer as JSON.")
 def ask(question: tuple[str, ...], project_path: str, no_ai: bool, roles, user, as_json: bool) -> None:
     """Ask a question in plain language, e.g. otab ask top 5 products by sales in 2024"""
-    from .ask import AskError, ask as run_ask
+    from opentabular.selfservice.ask import AskError
+    from opentabular.selfservice.ask import ask as run_ask
 
     project = _load(project_path)
     try:
@@ -406,7 +408,7 @@ def add_data(files: tuple[str, ...], project_path: str) -> None:
 
     Each file (each sheet of a workbook) becomes a table with starter
     measures; relationships and a calendar are found from the data."""
-    from .ingest import ImportError_, import_files
+    from opentabular.selfservice.ingest import ImportError_, import_files
 
     try:
         result = import_files(project_path, list(files))
@@ -451,8 +453,8 @@ def _read_password(password_stdin: bool) -> str:
 def user_add(name: str, project_path: str, roles, editor: bool, admin: bool, email: str | None,
              password_stdin: bool) -> None:
     """Add a person, or replace their settings and password."""
-    from .security import hash_password
-    from .users import UserError, upsert_user
+    from opentabular.admin.users import UserError, upsert_user
+    from opentabular.security import hash_password
 
     project = _load(project_path)
     try:
@@ -471,8 +473,8 @@ def user_add(name: str, project_path: str, roles, editor: bool, admin: bool, ema
 @click.option("--password-stdin", is_flag=True, help="Read the password from the first line of standard input.")
 def user_password(name: str, project_path: str, password_stdin: bool) -> None:
     """Set a new password for a person."""
-    from .security import hash_password
-    from .users import UserError, set_password
+    from opentabular.admin.users import UserError, set_password
+    from opentabular.security import hash_password
 
     project = _load(project_path)
     try:
@@ -487,7 +489,7 @@ def user_password(name: str, project_path: str, password_stdin: bool) -> None:
 @project_option
 def user_remove(name: str, project_path: str) -> None:
     """Remove a person."""
-    from .users import UserError, remove_user
+    from opentabular.admin.users import UserError, remove_user
 
     project = _load(project_path)
     try:
@@ -516,7 +518,7 @@ def user_list(project_path: str) -> None:
 @click.option("--password", prompt=True, hide_input=True, confirmation_prompt=True)
 def hash_password_cmd(password: str) -> None:
     """Print a password hash for security.users in opentabular.yml."""
-    from .security import hash_password
+    from opentabular.security import hash_password
 
     click.echo(hash_password(password))
 

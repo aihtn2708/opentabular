@@ -20,14 +20,20 @@ from typing import Any
 
 import yaml
 
-from .compiler import CompileError, CompiledQuery, OutputColumn, Query, QueryCompiler, UnsupportedError
-from .lineage import measure_lineage, used_by
-from .model import Measure, Model, Table
-from .security import Identity, SecurityError, hidden_objects, row_filters
-from .tmdl import load_model
-
-from .connections import FILE_READERS as _FILE_READERS
-from .connections import ConnectionError_, Engine, open_engine
+from opentabular.engine import (
+    CompiledQuery,
+    CompileError,
+    OutputColumn,
+    Query,
+    QueryCompiler,
+    UnsupportedError,
+)
+from opentabular.engine.connections import FILE_READERS as _FILE_READERS
+from opentabular.engine.connections import ConnectionError_, Engine, open_engine
+from opentabular.engine.lineage import measure_lineage, used_by
+from opentabular.model import Measure, Model, Table
+from opentabular.model.tmdl import load_model
+from opentabular.security import Identity, SecurityError, hidden_objects, row_filters
 
 CONFIG_NAME = "opentabular.yml"
 
@@ -180,8 +186,8 @@ class Project:
                 identity: Identity | None = None) -> Result:
         """Run a DAX query (EVALUATE ...). Columns are named as Power BI names
         them: Table[Column] for columns, [Name] for measures."""
-        from .dax import ast as A
-        from .dax.query import DaxQueryError, parse_dax_query
+        from opentabular.dax import ast as A
+        from opentabular.dax.query import DaxQueryError, parse_dax_query
 
         try:
             dq = parse_dax_query(text)
@@ -263,7 +269,7 @@ class Project:
                     issues.append(Issue(
                         "info", where, "no description (/// comment); AI clients rely on descriptions"
                     ))
-        from . import dashboards
+        from opentabular.selfservice import dashboards
 
         found, broken = dashboards.load_all(self.root)
         issues += [Issue("error", "dashboard", e) for e in broken]

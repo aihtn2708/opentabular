@@ -37,7 +37,7 @@ from pathlib import Path
 
 import yaml
 
-from .compiler import CompileError, Query
+from opentabular.engine import CompileError, Query
 
 TYPES = ("number", "line", "bar", "table")
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")

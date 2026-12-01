@@ -16,7 +16,7 @@ import yaml
 from opentabular import Project
 from opentabular.security import hash_password
 from opentabular.server import SignInGuard, make_server
-from opentabular.users import UserError, remove_user, set_password, upsert_user
+from opentabular.admin.users import UserError, remove_user, set_password, upsert_user
 
 ROOT = Path(__file__).resolve().parents[1]
 

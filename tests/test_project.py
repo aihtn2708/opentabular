@@ -4,7 +4,7 @@ from click.testing import CliRunner
 
 from opentabular import Project
 from opentabular.cli import main
-from opentabular.testing import run_tests
+from opentabular.metric_tests import run_tests
 
 EXAMPLE = "examples/sales"
 
@@ -107,7 +107,7 @@ def test_sql_can_be_translated_for_other_databases(sales):
     pytest = __import__("pytest")
     pytest.importorskip("sqlglot")
     from opentabular import Query
-    from opentabular.dialects import DIALECTS, DialectError, transpile
+    from opentabular.engine.transpile import DIALECTS, DialectError, transpile
 
     names = [m.name for m in sales.model.all_measures() if m.name != "Previous Product Sales"]
     sql = sales.compile(Query(names, ["'Date'[Year Month]", "Product[Category]"])).sql

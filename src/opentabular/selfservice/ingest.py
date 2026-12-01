@@ -24,7 +24,7 @@ from pathlib import Path
 
 import yaml
 
-from . import tmdl_edit
+from opentabular.model import edit as tmdl_edit
 
 TABULAR = {".csv", ".tsv", ".parquet"}
 EXCEL = {".xlsx", ".xlsm"}
@@ -350,7 +350,7 @@ def import_files(root: str | Path, files: list[str | Path], move: bool = False) 
     Files already inside `<root>/data` are used where they are."""
     import duckdb
 
-    from .project import Project, ProjectError
+    from opentabular.project import Project, ProjectError
 
     root = Path(root).resolve()
     cfg = ensure_project(root)

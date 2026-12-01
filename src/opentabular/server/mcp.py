@@ -14,9 +14,9 @@ import datetime as dt
 from decimal import Decimal
 from typing import Any
 
-from .compiler import CompileError, Query
-from .project import Project
-from .security import Identity
+from opentabular.engine import CompileError, Query
+from opentabular.project import Project
+from opentabular.security import Identity
 
 MAX_ROWS = 1000
 

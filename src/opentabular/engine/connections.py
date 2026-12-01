@@ -51,7 +51,7 @@ class Engine:
     def translate(self, sql: str) -> str:
         if self.dialect == "duckdb":
             return sql
-        from .dialects import transpile
+        from opentabular.engine.transpile import transpile
 
         return transpile(sql, self.dialect)
 

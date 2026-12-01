@@ -38,7 +38,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
-from .compiler import CompileError, Query
+from opentabular.engine import CompileError, Query
 
 _STOP = set("""a an the of in on for to by per and or with is are was were what which who how much many show me
 give list tell all total each every our my their its from at as be do does did there this that these those

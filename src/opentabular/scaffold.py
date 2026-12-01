@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .compiler import SUPPORTED_FUNCTIONS
+from opentabular.engine import SUPPORTED_FUNCTIONS
 
 T = "\t"
 

@@ -9,13 +9,13 @@ import os
 import re
 from pathlib import Path
 
-from .compiler import CompileError, Query, UnsupportedError
-from .ingest import SUPPORTED, ImportError_, import_files
-from .lineage import used_by
-from .project import Project, ProjectError
-from .security import Identity
-from .tmdl import TmdlError
-from .tmdl_edit import EditError, delete_measure, upsert_measure
+from opentabular.engine import CompileError, Query, UnsupportedError
+from opentabular.engine.lineage import used_by
+from opentabular.model.edit import EditError, delete_measure, upsert_measure
+from opentabular.model.tmdl import TmdlError
+from opentabular.project import Project, ProjectError
+from opentabular.security import Identity
+from opentabular.selfservice.ingest import SUPPORTED, ImportError_, import_files
 
 MAX_UPLOAD = int(float(os.environ.get("OTAB_MAX_UPLOAD_MB", "200")) * 1024 * 1024)
 

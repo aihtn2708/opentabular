@@ -137,7 +137,7 @@ def test_each_signed_in_user_sees_their_own_rows(tiny, tmp_path):
 
 
 def test_preview_role_and_metric_tests_as_a_viewer(tiny, tmp_path):
-    from opentabular.testing import run_tests
+    from opentabular.metric_tests import run_tests
 
     server = make_server(tiny.root, port=0, preview=Identity("preview", ["Bikes Only"]))
     threading.Thread(target=server.serve_forever, daemon=True).start()
