@@ -31,6 +31,13 @@ The model is reloaded when a .tmdl or .yml file changes.
 
 Access (HTTP Basic on every route except /healthz):
 
+Running it for a team (see SELF-HOSTING.md): put it behind a reverse proxy
+that terminates HTTPS; `--access-log` writes one line per request; requests
+that change data must come from the server's own pages (a browser sending
+an Origin of another site is refused); repeated failed sign-ins from one
+address are slowed down with 429 answers.
+
+
 - `security.users` in opentabular.yml: each person signs in with their own
   name and password, and their roles decide which rows they see.
 - a shared password (`--password` or OTAB_PASSWORD): one sign-in for everyone,
@@ -42,9 +49,12 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import hashlib
 import hmac
 import json
+import os
 import re
+import sys
 import threading
 import time
 from decimal import Decimal
@@ -56,7 +66,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .compiler import CompileError, Query
 from . import ask as asking
-from . import dashboards
+from . import dashboards, history
 from .editing import ChangeRefused, can_edit, data_summary, preview_measure, remove_measure, save_measure, save_upload
 from .project import Project, ProjectError
 from .security import Identity, SecurityError, load_users, verify_password
@@ -153,21 +163,111 @@ def run_dax(project: Project, body: dict, allow_adhoc: bool, identity: Identity 
     return {"results": results}
 
 
+class SignInGuard:
+    """Remembers good sign-ins for a while, so the slow password hash runs
+    once per person rather than once per request, and slows down addresses
+    that keep failing."""
+
+    TTL = 600  # seconds a verified password is remembered
+    WINDOW, MAX_FAILURES, BLOCK = 300, 10, 300
+
+    def __init__(self) -> None:
+        self._key = os.urandom(32)
+        self._good: dict[bytes, float] = {}
+        self._failures: dict[str, list[float]] = {}
+        self._blocked: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def _token(self, name: str, secret: str, stored: str) -> bytes:
+        return hmac.new(self._key, f"{name}\0{secret}\0{stored}".encode(), hashlib.sha256).digest()
+
+    def verify(self, name: str, secret: str, stored: str) -> bool:
+        token, now = self._token(name, secret, stored), time.monotonic()
+        with self._lock:
+            if self._good.get(token, 0) > now:
+                return True
+        if not verify_password(secret, stored):
+            return False
+        with self._lock:
+            if len(self._good) > 10_000:
+                self._good.clear()
+            self._good[token] = now + self.TTL
+        return True
+
+    def blocked(self, address: str) -> bool:
+        with self._lock:
+            until = self._blocked.get(address)
+            if until and until > time.monotonic():
+                return True
+            self._blocked.pop(address, None)
+            return False
+
+    def failed(self, address: str) -> None:
+        now = time.monotonic()
+        with self._lock:
+            recent = [t for t in self._failures.get(address, []) if t > now - self.WINDOW] + [now]
+            self._failures[address] = recent
+            if len(recent) >= self.MAX_FAILURES:
+                self._blocked[address] = now + self.BLOCK
+                self._failures.pop(address, None)
+            if len(self._failures) > 10_000:
+                self._failures.clear()
+
+
 def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", password: str | None = None,
-                 preview: Identity | None = None):
+                 preview: Identity | None = None, access_log: bool = False, trust_proxy: bool = False,
+                 allowed_origins: tuple[str, ...] = ()):
+    guard = SignInGuard()
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "opentabular"
+        sys_version = ""
         identity: Identity | None = None
+        _started = 0.0
 
-        def log_message(self, fmt: str, *args) -> None:  # quiet by default
+        def parse_request(self) -> bool:
+            self._started = time.perf_counter()
+            self.identity = None
+            return super().parse_request()
+
+        def log_message(self, fmt: str, *args) -> None:  # errors and requests go through log_request
             pass
+
+        def log_request(self, code="-", size="-") -> None:
+            if not access_log:
+                return
+            who = self.identity.name if self.identity and self.identity.name else "-"
+            ms = (time.perf_counter() - self._started) * 1000 if self._started else 0
+            path = urlparse(self.path).path if hasattr(self, "path") else "-"
+            sys.stderr.write(f"{dt.datetime.now().isoformat(timespec='seconds')} {self.client()} {who} "
+                             f"{getattr(self, 'command', '-')} {path} {code} {ms:.0f}ms\n")
+
+        def client(self) -> str:
+            """The caller's address; behind a trusted proxy, the address it reports."""
+            if trust_proxy:
+                forwarded = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+                if forwarded:
+                    return forwarded
+            return self.client_address[0]
+
+        def _project_for_auth(self) -> Project:
+            try:
+                with holder.lock:
+                    return holder.get()  # picks up users added to opentabular.yml
+            except (ProjectError, TmdlError):
+                return holder.project
 
         def _authorised(self) -> bool:
             """Check the sign-in and set `self.identity` for this request."""
-            users = load_users(holder.project.config, holder.project.model)
+            project = self._project_for_auth()
+            users = load_users(project.config, project.model)
             if not users and not password:
                 self.identity = preview
                 return True
+            address = self.client()
+            if guard.blocked(address):
+                self._json({"error": "too many failed sign-ins; try again in a few minutes"}, 429)
+                return False
             scheme, _, token = (self.headers.get("Authorization") or "").partition(" ")
             name = secret = ""
             if scheme.lower() == "basic":
@@ -176,13 +276,15 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                 except (ValueError, UnicodeDecodeError):
                     pass
             for u in users:
-                if u.name.casefold() == name.casefold() and verify_password(secret, u.password_hash):
+                if u.name.casefold() == name.casefold() and guard.verify(name, secret, u.password_hash):
                     self.identity = Identity(u.name, u.roles, u.admin, u.editor)
                     return True
             if password and hmac.compare_digest(name.encode(), user.encode()) \
                     and hmac.compare_digest(secret.encode(), password.encode()):
                 self.identity = Identity(name, admin=True)
                 return True
+            if name or secret:
+                guard.failed(address)
             self.send_response(401)
             self.send_header("WWW-Authenticate", 'Basic realm="OpenTabular", charset="UTF-8"')
             self.send_header("Content-Length", "0")
@@ -195,6 +297,9 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "same-origin")
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
             self.end_headers()
             self.wfile.write(body)
 
@@ -301,21 +406,34 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                 return
             root = holder.project.root
             length = int(self.headers.get("Content-Length") or 0)
+            who = self.identity
+
+            def recorded(change, message):
+                def run(p: Project) -> dict:
+                    out = change(p)
+                    sha = history.record(root, p.config, who, message(out))
+                    return {**out, "commit": sha} if sha else out
+                return run
+
             if route == "/api/data/upload":
                 name = (query.get("name") or [""])[0]
-                return self._guarded(lambda p: save_upload(root, name, self.rfile, length))
+                return self._guarded(recorded(
+                    lambda p: save_upload(root, name, self.rfile, length),
+                    lambda out: f"Add data from {Path(name).name}: " + ", ".join(t["name"] for t in out["tables"])))
             try:
                 body = json.loads(self.rfile.read(length) or b"{}")
                 if not isinstance(body, dict):
                     raise ValueError("expected a JSON object")
             except ValueError as e:
                 return self._json({"error": f"bad request: {e}", "kind": "request"}, 400)
-            who = self.identity
             if route == "/api/measures":
-                return self._guarded(lambda p: save_measure(root, body))
+                verb = "Change" if body.get("original") else "Add"
+                return self._guarded(recorded(lambda p: save_measure(root, body),
+                                              lambda out: f"{verb} measure [{out['saved']}]"))
             if route == "/api/measures/delete":
-                return self._guarded(lambda p: remove_measure(root, str(body.get("name") or ""),
-                                                              bool(body.get("force"))))
+                return self._guarded(recorded(
+                    lambda p: remove_measure(root, str(body.get("name") or ""), bool(body.get("force"))),
+                    lambda out: f"Delete measure [{out['deleted']}]"))
             return self._guarded(lambda p: preview_measure(p, str(body.get("expression") or ""), who))
 
         def _dashboard(self, rest: str) -> None:
@@ -342,14 +460,37 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                 return self._guarded(run)
             if not self._may_edit():
                 return
+            def committed(out: dict, p: Project, message: str) -> dict:
+                sha = history.record(p.root, p.config, who, message)
+                return {**out, "commit": sha} if sha else out
+
             if action == "delete":
-                return self._guarded(lambda p: (dashboards.delete(p.root, slug), {"deleted": slug})[1])
+                return self._guarded(lambda p: committed(
+                    (dashboards.delete(p.root, slug), {"deleted": slug})[1], p, f"Delete dashboard {slug}"))
             if action:
                 return self._json({"error": "not found"}, 404)
             spec, original = body.get("dashboard"), body.get("original")
-            return self._guarded(lambda p: {"saved": dashboards.save(p, slug, spec, original).slug})
+            verb = "Change" if original else "Add"
+            return self._guarded(lambda p: committed(
+                {"saved": dashboards.save(p, slug, spec, original).slug}, p, f"{verb} dashboard {slug}"))
+
+        def _same_origin(self) -> bool:
+            """Browsers send Origin with a POST: refuse one from another site,
+            so a page elsewhere cannot use a signed-in person's session."""
+            origin = self.headers.get("Origin")
+            if origin and origin in allowed_origins:
+                return True
+            if self.headers.get("Sec-Fetch-Site") == "cross-site":
+                return False
+            if not origin:
+                return True  # not sent by a browser, or an older browser on the same site
+            host = self.headers.get("X-Forwarded-Host") if trust_proxy and self.headers.get("X-Forwarded-Host") \
+                else self.headers.get("Host")
+            return urlparse(origin).netloc.casefold() == (host or "").casefold()
 
         def do_POST(self) -> None:  # noqa: N802
+            if not self._same_origin():
+                return self._json({"error": "requests from another site are refused", "kind": "forbidden"}, 403)
             if not self._authorised():
                 return
             url = urlparse(self.path)
@@ -388,11 +529,14 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
 
 def make_server(project_path: str | Path, host: str = "127.0.0.1", port: int = 7979,
                 allow_adhoc: bool = False, user: str = "otab", password: str | None = None,
-                preview: Identity | None = None) -> ThreadingHTTPServer:
+                preview: Identity | None = None, access_log: bool = False, trust_proxy: bool = False,
+                allowed_origins: tuple[str, ...] = ()) -> ThreadingHTTPServer:
     holder = ProjectHolder(project_path)
     holder.project.connect()
     load_users(holder.project.config, holder.project.model)  # fail early on a bad user list
     server = ThreadingHTTPServer(
-        (host, port), make_handler(holder, allow_adhoc, user, password, preview))
+        (host, port), make_handler(holder, allow_adhoc, user, password, preview, access_log, trust_proxy,
+                                   tuple(allowed_origins)))
+    server.daemon_threads = True
     server.holder = holder  # type: ignore[attr-defined]
     return server

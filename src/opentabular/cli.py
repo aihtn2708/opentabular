@@ -41,8 +41,8 @@ def _table(columns: list[str], rows: list[tuple]) -> str:
 
 
 project_option = click.option(
-    "-p", "--project", "project_path", default=".", show_default=True,
-    help="Project folder (with opentabular.yml), or a TMDL folder.",
+    "-p", "--project", "project_path", default=".", show_default=True, envvar="OTAB_PROJECT",
+    help="Project folder (with opentabular.yml), or a TMDL folder. Also read from OTAB_PROJECT.",
 )
 query_options = [
     click.option("-m", "--measure", "measures", multiple=True,
@@ -259,7 +259,8 @@ def mcp(project_path: str, roles: tuple[str, ...], user: str | None) -> None:
 
 @main.command()
 @project_option
-@click.option("--host", default="127.0.0.1", show_default=True, help="Address to bind.")
+@click.option("--host", default="127.0.0.1", show_default=True, envvar="OTAB_HOST",
+              help="Address to bind (or OTAB_HOST). Use 0.0.0.0 in a container.")
 @click.option("--port", default=7979, show_default=True, envvar="PORT", help="Port (or the PORT variable).")
 @click.option("--allow-adhoc", is_flag=True, help="Let pages send ad-hoc DAX measures (shown as 'ad hoc').")
 @click.option("--user", default="otab", show_default=True, envvar="OTAB_USER", help="User name for sign-in.")
@@ -267,9 +268,18 @@ def mcp(project_path: str, roles: tuple[str, ...], user: str | None) -> None:
               help="Require this shared password (HTTP Basic). Also read from OTAB_PASSWORD.")
 @click.option("--role", "roles", multiple=True,
               help="Without sign-in: answer as a viewer holding this role, to preview it. Repeatable.")
+@click.option("--access-log", is_flag=True, envvar="OTAB_ACCESS_LOG",
+              help="Write one line per request: time, address, user, method, path, status, duration.")
+@click.option("--trust-proxy", is_flag=True, envvar="OTAB_TRUST_PROXY",
+              help="Behind a reverse proxy: take the caller's address and host from X-Forwarded-* headers.")
+@click.option("--allowed-origin", "allowed_origins", multiple=True, envvar="OTAB_ALLOWED_ORIGINS",
+              help="Another site allowed to send changes, e.g. https://intranet.example.com. Repeatable.")
 def serve(project_path: str, host: str, port: int, allow_adhoc: bool, user: str, password: str | None,
-          roles: tuple[str, ...]) -> None:
-    """Serve the metrics explorer, the data apps and the HTTP API."""
+          roles: tuple[str, ...], access_log: bool, trust_proxy: bool, allowed_origins: tuple[str, ...]) -> None:
+    """Serve the explorer, dashboards, data page, data apps and the HTTP API."""
+    import logging
+    import signal
+    import threading
     from .security import Identity, SecurityError
     from .server import make_server
 
@@ -288,7 +298,8 @@ def serve(project_path: str, host: str, port: int, allow_adhoc: bool, user: str,
         )
     try:
         server = make_server(project_path, host, port, allow_adhoc, user, password,
-                             Identity("preview", list(roles)) if roles else None)
+                             Identity("preview", list(roles)) if roles else None,
+                             access_log, trust_proxy, allowed_origins)
     except (ProjectError, TmdlError, SecurityError) as e:
         raise click.ClickException(str(e)) from None
     click.echo("Sign-in: " + ("personal accounts from opentabular.yml" if has_users
@@ -298,7 +309,17 @@ def serve(project_path: str, host: str, port: int, allow_adhoc: bool, user: str,
     click.echo(f"Data:      http://{host}:{port}/data")
     for app in server.holder.apps():
         click.echo(f"App:       http://{host}:{port}/apps/{app}")
+    from .history import settings as history_settings
+
+    git = history_settings(project.config)
+    if git["commit"]:
+        click.echo("History:   each change made in the browser is committed to git"
+                   + (" and pushed" if git["push"] else ""))
     click.echo("The model reloads when a .tmdl or .yml file changes. Ctrl+C to stop.")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+                        datefmt="%Y-%m-%dT%H:%M:%S")
+    # `docker stop` and systemd send SIGTERM: finish the requests in progress, then exit.
+    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -402,6 +423,93 @@ def add_data(files: tuple[str, ...], project_path: str) -> None:
     for n in result.notes:
         click.echo(f"note       {n}")
     click.echo(f"Next: otab serve -p {project_path}   (or edit the files in definition/)")
+
+
+@main.group()
+def user() -> None:
+    """Manage the people who can sign in (security.users in opentabular.yml)."""
+
+
+def _read_password(password_stdin: bool) -> str:
+    if password_stdin:
+        secret = sys.stdin.readline().rstrip("\n")
+    else:
+        secret = click.prompt("Password", hide_input=True, confirmation_prompt=True)
+    if len(secret) < 8:
+        raise click.ClickException("use a password of at least 8 characters")
+    return secret
+
+
+@user.command("add")
+@click.argument("name")
+@project_option
+@click.option("--role", "roles", multiple=True, help="Security role from the model. Repeatable.")
+@click.option("--editor", is_flag=True, help="May add data and change measures and dashboards.")
+@click.option("--admin", is_flag=True, help="Sees every row and may change everything.")
+@click.option("--email", default=None, help="Used as the author of the git commits of their changes.")
+@click.option("--password-stdin", is_flag=True, help="Read the password from the first line of standard input.")
+def user_add(name: str, project_path: str, roles, editor: bool, admin: bool, email: str | None,
+             password_stdin: bool) -> None:
+    """Add a person, or replace their settings and password."""
+    from .security import hash_password
+    from .users import UserError, upsert_user
+
+    project = _load(project_path)
+    try:
+        replaced = upsert_user(project, name, hash_password(_read_password(password_stdin)), list(roles),
+                               editor, admin, email)
+    except UserError as e:
+        raise click.ClickException(str(e)) from None
+    access = "admin" if admin else ", ".join(roles) or "no role (sees all rows)"
+    click.echo(f"{'Updated' if replaced else 'Added'} {name}: {access}{', editor' if editor else ''}. "
+               "A running server picks this up on the next request.")
+
+
+@user.command("password")
+@click.argument("name")
+@project_option
+@click.option("--password-stdin", is_flag=True, help="Read the password from the first line of standard input.")
+def user_password(name: str, project_path: str, password_stdin: bool) -> None:
+    """Set a new password for a person."""
+    from .security import hash_password
+    from .users import UserError, set_password
+
+    project = _load(project_path)
+    try:
+        set_password(project, name, hash_password(_read_password(password_stdin)))
+    except UserError as e:
+        raise click.ClickException(str(e)) from None
+    click.echo(f"New password set for {name}.")
+
+
+@user.command("remove")
+@click.argument("name")
+@project_option
+def user_remove(name: str, project_path: str) -> None:
+    """Remove a person."""
+    from .users import UserError, remove_user
+
+    project = _load(project_path)
+    try:
+        remove_user(project, name)
+    except UserError as e:
+        raise click.ClickException(str(e)) from None
+    click.echo(f"Removed {name}.")
+
+
+@user.command("list")
+@project_option
+def user_list(project_path: str) -> None:
+    """List the people who can sign in."""
+    project = _load(project_path)
+    rows = []
+    for spec in (project.config.get("security") or {}).get("users") or []:
+        rows.append((spec.get("name"), "yes" if spec.get("admin") else "", "yes" if spec.get("editor") else "",
+                     ", ".join(spec.get("roles") or []), spec.get("email") or ""))
+    if not rows:
+        click.echo("No personal accounts. Add one with: otab user add <name> --role <role>")
+        return
+    click.echo(_table(["Name", "Admin", "Editor", "Roles", "Email"], rows))
 
 
 @main.command("hash-password")
