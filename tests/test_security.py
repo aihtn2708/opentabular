@@ -130,7 +130,7 @@ def test_each_signed_in_user_sees_their_own_rows(tiny, tmp_path):
         assert status == 400 and "holds none of them" in data["error"]
         status, model = ask("alice", "a-pass", "/api/model", None)
         assert model["viewer"] == {"name": "alice", "roles": ["Red Only"], "admin": False}
-        assert model["roles"] == ["Red Only", "Bikes Only", "Online 2024", "By User"]
+        assert model["roles"] == ["Red Only", "Bikes Only", "Online 2024", "By User", "No Price"]
     finally:
         server.shutdown()
         server.server_close()
@@ -159,3 +159,35 @@ def test_preview_role_and_metric_tests_as_a_viewer(tiny, tmp_path):
     )
     (outcome,) = run_tests(tiny, [spec])
     assert outcome.passed, outcome.detail
+
+
+def test_object_level_security_hides_tables_and_columns(tiny):
+    no_price = Identity("carol", ["No Price"])
+    assert tiny.run(Query(["Qty"]), identity=no_price).rows == [(25,)]
+    # A measure built on a hidden column fails as if the column did not exist.
+    with pytest.raises(CompileError, match=r"Unknown column 'Sales'\[Price\]"):
+        tiny.run(Query(["Total"]), identity=no_price)
+    with pytest.raises(CompileError, match="unknown table 'Target'"):
+        tiny.run(Query(["Goal"]), identity=no_price)
+    with pytest.raises(CompileError, match="unknown table"):
+        tiny.run(Query(["Qty"], ["Target[Channel]"]), identity=no_price)
+    with pytest.raises(CompileError, match="Unknown column"):
+        tiny.run(Query(["Qty"], [], ["Sales[Price] > 10"]), identity=no_price)
+    # A calculated column the viewer can see still works: the model computes it.
+    assert tiny.run(Query(["Amount Sum"]), identity=no_price).rows == [(1700,)]
+    # The catalogue leaves out the hidden objects and the measures that use them.
+    info = tiny.describe(identity=no_price)
+    assert "Target" not in [t["name"] for t in info["tables"]]
+    sales_cols = next(t for t in info["tables"] if t["name"] == "Sales")["columns"]
+    assert "Price" not in [c["name"] for c in sales_cols] and "Qty" in [c["name"] for c in sales_cols]
+    names = {m["name"] for m in info["measures"]}
+    assert {"Qty", "Avg Qty", "Amount Sum"} <= names and not names & {"Total", "Goal", "LY", "Online"}
+    assert tiny.explain("Total", no_price) is None and tiny.explain("Qty", no_price)["name"] == "Qty"
+    assert all(h["name"] != "Total" for h in tiny.search("total", identity=no_price))
+
+
+def test_object_level_security_combines_roles_additively(tiny):
+    both = Identity("dave", ["No Price", "Red Only"])
+    # 'Red Only' hides nothing, so the price is visible; it also leaves Sales unfiltered.
+    assert tiny.run(Query(["Total"]), identity=both).rows == [(1700,)]
+    assert tiny.run(Query(["Total"]), identity=Identity("root", ["No Price"], admin=True)).rows == [(1700,)]

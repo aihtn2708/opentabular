@@ -23,7 +23,7 @@ import yaml
 from .compiler import CompileError, CompiledQuery, OutputColumn, Query, QueryCompiler, UnsupportedError
 from .lineage import measure_lineage, used_by
 from .model import Measure, Model, Table
-from .security import Identity, SecurityError, row_filters
+from .security import Identity, SecurityError, hidden_objects, row_filters
 from .tmdl import load_model
 
 from .connections import FILE_READERS as _FILE_READERS
@@ -150,6 +150,7 @@ class Project:
         return QueryCompiler(
             self.model, self.relation_for, allow_adhoc_measures=allow_adhoc_measures,
             row_filters=filters, user=identity.name if identity else None,
+            hidden=hidden_objects(self.model, identity),
         )
 
     def compile(self, query: Query, allow_adhoc_measures: bool = False,
@@ -272,12 +273,40 @@ class Project:
         return issues
 
     # -- catalogue -------------------------------------------------------
-    def describe(self, include_hidden: bool = False, include_dax: bool = True) -> dict:
+    def _can_see(self, identity: Identity | None):
+        """A test for object-level security: can this viewer see a table,
+        a column, or a measure (whose lineage must avoid hidden objects)?"""
+        tables, cols = hidden_objects(self.model, identity)
+
+        def table_ok(name: str) -> bool:
+            return name.casefold() not in tables
+
+        def column_ok(table: str, column: str) -> bool:
+            return table_ok(table) and (table.casefold(), column.casefold()) not in cols
+
+        def measure_ok(m: Measure) -> bool:
+            if not tables and not cols:
+                return True
+            lin = measure_lineage(self.model, m)
+            if not all(table_ok(t) for t in lin["tables"]):
+                return False
+            for ref in lin["columns"]:
+                t, _, c = ref[1:-1].partition("'[")
+                if not column_ok(t, c):
+                    return False
+            return True
+
+        return table_ok, column_ok, measure_ok
+
+    def describe(self, include_hidden: bool = False, include_dax: bool = True,
+                 identity: Identity | None = None) -> dict:
         """A JSON-serialisable description of the model, meant for people and
-        for AI clients choosing measures and dimensions."""
+        for AI clients choosing measures and dimensions. With `identity`,
+        objects hidden from that viewer are left out."""
+        table_ok, column_ok, measure_ok = self._can_see(identity)
         tables = []
         for t in self.model.tables.values():
-            if t.is_hidden and not include_hidden:
+            if (t.is_hidden and not include_hidden) or not table_ok(t.name):
                 continue
             tables.append({
                 "name": t.name,
@@ -287,12 +316,12 @@ class Project:
                     {"ref": f"'{t.name}'[{c.name}]", "name": c.name, "type": c.data_type,
                      "description": c.description}
                     for c in t.columns.values()
-                    if include_hidden or not c.is_hidden
+                    if (include_hidden or not c.is_hidden) and column_ok(t.name, c.name)
                 ],
             })
         measures = []
         for m in self.model.all_measures():
-            if m.is_hidden and not include_hidden:
+            if (m.is_hidden and not include_hidden) or not measure_ok(m):
                 continue
             entry = {"name": m.name, "table": m.table, "description": m.description,
                      "format": m.format_string, "folder": m.display_folder,
@@ -329,20 +358,21 @@ class Project:
         info["used_by"] = used_by(self.model, measure)
         return info
 
-    def explain(self, name: str) -> dict | None:
+    def explain(self, name: str, identity: Identity | None = None) -> dict | None:
         m = self.model.find_measure(name.strip().strip("[]"))
-        if m is None:
+        if m is None or not self._can_see(identity)[2](m):
             return None
         return {"name": m.name, "table": m.table, "description": m.description,
                 "format": m.format_string, "folder": m.display_folder, "owner": m.owner,
                 "trust": m.trust, "dax": m.expression, "lineage": self.lineage(m)}
 
-    def search(self, text: str, limit: int = 20) -> list[dict]:
+    def search(self, text: str, limit: int = 20, identity: Identity | None = None) -> list[dict]:
         """Find measures and columns by words in their name, description or
         folder. Every word must match somewhere; name matches rank first."""
         words = [w for w in text.casefold().split() if w]
         if not words:
             return []
+        table_ok, column_ok, measure_ok = self._can_see(identity)
         hits: list[tuple[int, dict]] = []
 
         def score(name: str, *others: str | None) -> int:
@@ -359,7 +389,7 @@ class Project:
             return total
 
         for m in self.model.all_measures():
-            if m.is_hidden:
+            if m.is_hidden or not measure_ok(m):
                 continue
             s = score(m.name, m.description, m.display_folder)
             if s:
@@ -369,7 +399,7 @@ class Project:
             if t.is_hidden:
                 continue
             for c in t.columns.values():
-                if c.is_hidden:
+                if c.is_hidden or not column_ok(t.name, c.name):
                     continue
                 s = score(c.name, c.description, t.name)
                 if s:

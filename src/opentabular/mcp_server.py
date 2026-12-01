@@ -37,17 +37,17 @@ def _jsonable(v: Any) -> Any:
     return v
 
 
-def describe_model_tool(project: Project) -> dict:
-    return project.describe(include_dax=False)
+def describe_model_tool(project: Project, identity: Identity | None = None) -> dict:
+    return project.describe(include_dax=False, identity=identity)
 
 
-def explain_measure_tool(project: Project, name: str) -> dict:
-    info = project.explain(name)
+def explain_measure_tool(project: Project, name: str, identity: Identity | None = None) -> dict:
+    info = project.explain(name, identity)
     return info if info is not None else {"error": f"unknown measure {name!r}"}
 
 
-def search_model_tool(project: Project, text: str) -> dict:
-    return {"results": project.search(text)}
+def search_model_tool(project: Project, text: str, identity: Identity | None = None) -> dict:
+    return {"results": project.search(text, identity=identity)}
 
 
 def query_tool(
@@ -91,20 +91,20 @@ def build_server(project: Project, identity: Identity | None = None):
     def describe_model() -> dict:
         """List the tables, columns, measures and relationships of the semantic
         model, with their descriptions. Call this before querying."""
-        return describe_model_tool(project)
+        return describe_model_tool(project, identity)
 
     @server.tool()
     def search_model(text: str) -> dict:
         """Find measures and columns by words in their name or description.
         Use this when the catalogue is large or the user's wording is loose."""
-        return search_model_tool(project, text)
+        return search_model_tool(project, text, identity)
 
     @server.tool()
     def explain_measure(name: str) -> dict:
         """Explain how a number is calculated: the measure's description, owner,
         trust level, DAX definition, and its lineage (the measures, columns and
         physical tables it is built from, and the measures that depend on it)."""
-        return explain_measure_tool(project, name)
+        return explain_measure_tool(project, name, identity)
 
     @server.tool()
     def query(

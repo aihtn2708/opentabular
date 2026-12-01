@@ -376,8 +376,15 @@ def build_model(nodes: list[Node], file: str | None = None) -> Model:
         elif kind == "role":
             role = model.roles.setdefault((n.name or "").casefold(), Role(n.name or ""))
             for c in n.children:
-                if c.type.lower() == "tablepermission" and c.name and c.expr:
-                    role.table_filters[c.name] = c.expr
+                if c.type.lower() == "tablepermission" and c.name:
+                    if c.expr:
+                        role.table_filters[c.name] = c.expr
+                    if str(c.prop("metadataPermission", "")).lower() == "none":
+                        role.hidden_tables.append(c.name)
+                    for cp in c.children:
+                        if cp.type.lower() == "columnpermission" and cp.name \
+                                and str(cp.prop("metadataPermission", "")).lower() == "none":
+                            role.hidden_columns.append((c.name, cp.name))
                 elif c.type.lower() == "member" and c.name:
                     role.members.append(c.name)
         elif kind in _UNSUPPORTED_TOP:

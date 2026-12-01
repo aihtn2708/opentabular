@@ -175,6 +175,17 @@ role 'By User'
 \tmodelPermission: read
 
 \ttablePermission Product = Product[Name] = USERNAME()
+
+role 'No Price'
+\tmodelPermission: read
+
+\ttablePermission Sales
+
+\t\tcolumnPermission Price
+\t\t\tmetadataPermission: none
+
+\ttablePermission Target
+\t\tmetadataPermission: none
 """
 
 SALES_CSV = """sale_date,product_key,qty,price,channel,ship_date

@@ -274,6 +274,7 @@ class QueryCompiler:
         allow_adhoc_measures: bool = False,
         row_filters: dict[str, str] | None = None,
         user: str | None = None,
+        hidden: tuple[set[str], set[tuple[str, str]]] | None = None,
     ):
         """`row_filters` maps a table name to a DAX condition that every query
         must respect (row-level security); `user` is what USERNAME() returns."""
@@ -285,6 +286,11 @@ class QueryCompiler:
         self.row_cols: frozenset[int] = frozenset()  # set only in nested compilers
         self._seq = [0]  # query block counter, shared with nested compilers so names never clash
         self._measuring: list[Measure] = []  # SELECTEDMEASURE() inside a calculation item
+        # Object-level security: what this viewer cannot reference. Checks are
+        # suspended (`_trusted`) inside calculated columns and row filters,
+        # which the model evaluates on the viewer's behalf.
+        self._hidden_tables, self._hidden_cols = hidden or (set(), set())
+        self._trusted = 0
         self._calc_grouped: set[tuple[str, str]] = set()  # grouped calculation-group columns
         self._calc_items: list[CalcItem] = []  # the items the query shows
         self.user = user
@@ -292,6 +298,7 @@ class QueryCompiler:
         self._calc: dict[ColKey, A.Node] = {}
         self._calc_stack: list[ColKey] = []
         self.security: dict[str, A.Node] = {}
+        self._trusted = 1
         for table, dax in (row_filters or {}).items():
             t = self.model.table(table)
             try:
@@ -299,6 +306,7 @@ class QueryCompiler:
             except CompileError as e:
                 raise type(e)(f"row filter on '{t.name}': {e}") from None
             self.security[_k(t.name)] = node
+        self._trusted = 0
 
     def _child(self) -> "QueryCompiler":
         """A compiler for an inner query, sharing this one's configuration."""
@@ -306,6 +314,7 @@ class QueryCompiler:
         sub._parsed, sub._calc, sub._seq = self._parsed, self._calc, self._seq
         sub.security, sub.user, sub.defined = self.security, self.user, self.defined
         sub._measuring, sub._calc_grouped = self._measuring, self._calc_grouped
+        sub._hidden_tables, sub._hidden_cols = self._hidden_tables, self._hidden_cols
         sub.leaves = {}
         return sub
 
@@ -473,11 +482,21 @@ class QueryCompiler:
         except DaxSyntaxError as e:
             raise CompileError(f"{what}: {e}") from None
 
+    def _visible(self, table: str, column: str | None = None) -> None:
+        """Object-level security: a hidden object is reported as missing."""
+        if self._trusted:
+            return
+        if _k(table) in self._hidden_tables:
+            raise CompileError(f"unknown table '{table}'")
+        if column is not None and (_k(table), _k(column)) in self._hidden_cols:
+            raise CompileError(f"Unknown column '{table}'[{column}]")
+
     def _column(self, table: str, column: str) -> Column:
         try:
             col = self.model.column(table, column)
         except ModelError as e:
             raise CompileError(str(e)) from None
+        self._visible(col.table, col.name)
         return col
 
     def _calc_ast(self, col: Column) -> A.Node:
@@ -487,6 +506,7 @@ class QueryCompiler:
             if key in self._calc_stack:
                 raise CompileError(f"calculated column '{col.table}'[{col.name}] refers to itself")
             self._calc_stack.append(key)
+            self._trusted += 1
             try:
                 node = self._parse(col.expression or "", f"calculated column '{col.table}'[{col.name}]")
                 self._calc[key] = self._rowify(node, _k(col.table), {}, {})
@@ -494,6 +514,7 @@ class QueryCompiler:
             except CompileError as e:
                 raise type(e)(f"in calculated column '{col.table}'[{col.name}]: {e}") from None
             finally:
+                self._trusted -= 1
                 self._calc_stack.pop()
         return self._calc[key]
 
@@ -602,12 +623,15 @@ class QueryCompiler:
     # -- name resolution -------------------------------------------------
     def _table_of(self, node: A.Node) -> Table | None:
         if isinstance(node, (A.NameRef, A.TableRef)) and self.model.has_table(node.name):
-            return self.model.table(node.name)
+            table = self.model.table(node.name)
+            self._visible(table.name)
+            return table
         return None
 
     def _resolve_colref(self, node: A.ColumnRef) -> Column | Measure:
         if not self.model.has_table(node.table):
             raise CompileError(f"unknown table '{node.table}'")
+        self._visible(self.model.table(node.table).name)
         col = self.model.table(node.table).column(node.column)
         if col is not None:
             return self._column(node.table, node.column)

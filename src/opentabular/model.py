@@ -137,6 +137,9 @@ class Role:
     name: str
     table_filters: dict[str, str] = field(default_factory=dict)  # table name -> DAX
     members: list[str] = field(default_factory=list)
+    # Object-level security: tables and columns this role cannot see.
+    hidden_tables: list[str] = field(default_factory=list)
+    hidden_columns: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -259,7 +262,10 @@ class Model:
                 elif self.table(tbl).column(col) is None:
                     issues.append(f"Relationship {r.name}: {side} '{tbl}'[{col}] does not exist")
         for role in self.roles.values():
-            for tbl in role.table_filters:
+            for tbl in list(role.table_filters) + role.hidden_tables:
                 if not self.has_table(tbl):
                     issues.append(f"Role '{role.name}': table '{tbl}' does not exist")
+            for tbl, col in role.hidden_columns:
+                if not self.has_table(tbl) or self.table(tbl).column(col) is None:
+                    issues.append(f"Role '{role.name}': column '{tbl}'[{col}] does not exist")
         return issues
