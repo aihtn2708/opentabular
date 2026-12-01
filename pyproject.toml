@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "opentabular"
-version = "0.3.0"
+version = "0.4.0"
 description = "An open semantic layer built on TMDL and DAX: analytics as code, compiled to SQL, served to people and AI agents."
 readme = "README.md"
 license = "Apache-2.0"

@@ -222,10 +222,11 @@ the user says the owner has approved the definition.
 
 {functions}
 
-Not supported yet: a measure evaluated row by row over a table that has no
-key column (`SUMX(Sales, [Measure])`; iterate a dimension or `VALUES` of a
-column instead), `TOPN` as a CALCULATE filter, `ALLSELECTED`, `CONCATENATEX`,
-calculated tables, calculation groups.
+Not supported yet: window functions (`OFFSET`, `INDEX`, `WINDOW`),
+`LOOKUPVALUE`, bidirectional relationships, calculated tables, more than one
+calculation group in a query. `otab validate` lists anything else it cannot
+compile. Calculation groups are TMDL tables with a `calculationGroup` and
+`calculationItem Name = <DAX with SELECTEDMEASURE()>` children.
 
 Security roles are TMDL too: `role 'Name'` with `tablePermission Table = <DAX
 condition>`. Check a role with `otab query --role "Name" -m "Measure"`.
