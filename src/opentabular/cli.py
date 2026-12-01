@@ -302,7 +302,7 @@ def serve(project_path: str, host: str, port: int, allow_adhoc: bool, user: str,
                              access_log, trust_proxy, allowed_origins)
     except (ProjectError, TmdlError, SecurityError) as e:
         raise click.ClickException(str(e)) from None
-    click.echo("Sign-in: " + ("personal accounts from opentabular.yml" if has_users
+    click.echo("Sign-in: " + ("personal accounts (otab user list)" if has_users
                               else f"user '{user}' with the shared password" if password
                               else "none (localhost only)"))
     click.echo(f"Explorer:  http://{host}:{port}/")

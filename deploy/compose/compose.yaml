@@ -1,0 +1,64 @@
+# OpenTabular on one server with Docker Compose: the app, and Caddy in front
+# of it for HTTPS. Optional: a local AI model with `--profile ai`.
+#
+#   cp .env.example .env      # then set OTAB_DOMAIN and OTAB_PASSWORD
+#   docker compose up -d --build
+#
+# See SELF-HOSTING.md in the repository root.
+name: opentabular
+
+services:
+  opentabular:
+    build:
+      context: ../..
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.12-slim}
+        EXTRAS: ${OTAB_EXTRAS:-excel,postgres,mcp}
+    image: ${OTAB_IMAGE:-opentabular:local}
+    restart: unless-stopped
+    environment:
+      OTAB_PASSWORD: ${OTAB_PASSWORD:-}          # shared sign-in as "otab"; remove once people have accounts
+      OTAB_TRUST_PROXY: "1"                      # Caddy reports the caller's address
+      OTAB_EXAMPLE: ${OTAB_EXAMPLE:-}            # "sales" fills an empty project with the example
+      OTAB_GIT_COMMIT: ${OTAB_GIT_COMMIT:-0}     # 1: commit every change made in the browser
+      OTAB_MAX_UPLOAD_MB: ${OTAB_MAX_UPLOAD_MB:-200}
+      OTAB_AI_BASE_URL: ${OTAB_AI_BASE_URL:-}    # http://ollama:11434/v1 with the ai profile
+      OTAB_AI_MODEL: ${OTAB_AI_MODEL:-}
+      OTAB_AI_KEY: ${OTAB_AI_KEY:-}
+    volumes:
+      - ${OTAB_PROJECT_DIR:-project}:/project     # a named volume, or a folder such as ./project
+    expose:
+      - "7979"
+
+  caddy:
+    image: ${CADDY_IMAGE:-caddy:2}
+    restart: unless-stopped
+    depends_on:
+      - opentabular
+    ports:
+      - "${OTAB_HTTP_PORT:-80}:80"
+      - "${OTAB_HTTPS_PORT:-443}:443"
+      - "${OTAB_HTTPS_PORT:-443}:443/udp"
+    environment:
+      OTAB_DOMAIN: ${OTAB_DOMAIN:?set OTAB_DOMAIN in .env, e.g. bi.example.com}
+      OTAB_TLS: ${OTAB_TLS:-}
+      OTAB_MAX_UPLOAD_MB: ${OTAB_MAX_UPLOAD_MB:-200}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data                          # certificates
+      - caddy-config:/config
+
+  ollama:
+    image: ${OLLAMA_IMAGE:-ollama/ollama}
+    profiles: ["ai"]
+    restart: unless-stopped
+    volumes:
+      - ollama:/root/.ollama
+    expose:
+      - "11434"
+
+volumes:
+  project:
+  caddy-data:
+  caddy-config:
+  ollama:

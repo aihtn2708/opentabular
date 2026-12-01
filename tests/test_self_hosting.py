@@ -46,27 +46,49 @@ def serve(root, **kw):
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 
 
-def test_users_are_managed_without_touching_the_rest_of_the_file(project):
+def test_users_are_kept_in_their_own_file_out_of_git(project):
     cfg = project / "opentabular.yml"
     before = cfg.read_text()
     p = Project.load(project)
     assert upsert_user(p, "lan", hash_password("pw-lan-123", 1000), ["Vietnam Sales"], editor=True,
                        email="lan@example.com") is False
-    assert upsert_user(p, "boss", hash_password("pw-boss-123", 1000), [], admin=True) is False
-    assert upsert_user(p, "LAN", hash_password("pw-lan-456", 1000), ["Vietnam Sales"]) is True
+    assert upsert_user(Project.load(project), "boss", hash_password("pw-boss-123", 1000), [], admin=True) is False
+    assert upsert_user(Project.load(project), "LAN", hash_password("pw-lan-456", 1000), ["Vietnam Sales"]) is True
     text = cfg.read_text()
-    assert text.startswith(before.split("security:")[0].rstrip())  # everything before is unchanged
-    users = yaml.safe_load(text)["security"]["users"]
+    assert text.startswith(before.rstrip()) and yaml.safe_load(text)["security"] == {"users_file": "users.yml"}
+    users_file = project / "users.yml"
+    assert oct(users_file.stat().st_mode & 0o777) == "0o600"
+    assert (project / ".gitignore").read_text().splitlines()[-1] == "users.yml"
+    users = Project.load(project).config["security"]["users"]
     assert [(u["name"], u.get("editor"), u.get("admin")) for u in users] == [("LAN", None, None), ("boss", None, True)]
     set_password(Project.load(project), "boss", "pbkdf2_sha256$1$x$y")
     remove_user(Project.load(project), "lan")
-    assert [u["name"] for u in yaml.safe_load(cfg.read_text())["security"]["users"]] == ["boss"]
+    assert [u["name"] for u in yaml.safe_load(users_file.read_text())["users"]] == ["boss"]
     with pytest.raises(UserError, match="no role named"):
         upsert_user(Project.load(project), "x", "h", ["Nope"])
     with pytest.raises(UserError, match="cannot"):
         upsert_user(Project.load(project), "a:b", "h", [])
     with pytest.raises(UserError, match="no user named"):
         remove_user(Project.load(project), "ghost")
+
+
+def test_users_listed_inline_stay_inline(project):
+    cfg = project / "opentabular.yml"
+    head = cfg.read_text()
+    cfg.write_text(head + f"""
+security:
+  users:
+  - name: old
+    password_hash: {hash_password("pw-old-123", 1000)}
+""")
+    upsert_user(Project.load(project), "new", hash_password("pw-new-123", 1000), [])
+    assert cfg.read_text().startswith(head.rstrip())
+    assert [u["name"] for u in yaml.safe_load(cfg.read_text())["security"]["users"]] == ["old", "new"]
+    assert not (project / "users.yml").exists()
+    cfg.write_text(cfg.read_text() + "  users_file: users.yml\n")
+    from opentabular.project import ProjectError
+    with pytest.raises(ProjectError, match="not both"):
+        Project.load(project)
 
 
 def test_new_users_work_without_a_restart_and_sign_ins_are_cached(project):
@@ -157,7 +179,8 @@ def test_browser_changes_are_committed_with_their_author(project, monkeypatch):
     cfg.write_text(cfg.read_text() + "\ngit:\n  commit: true\n")
     upsert_user(Project.load(project), "lan", hash_password("pw-lan-123", 1000), [], editor=True,
                 email="lan@example.com")
-    _git(project, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "users")
+    _git(project, "add", "-A")
+    _git(project, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "users")
     monkeypatch.delenv("OTAB_GIT_COMMIT", raising=False)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(project / ".no-global-gitconfig"))  # as on a fresh server
     server, base = serve(project)
@@ -179,6 +202,7 @@ def test_browser_changes_are_committed_with_their_author(project, monkeypatch):
         server.shutdown()
         server.server_close()
     log = _git(project, "log", "--format=%an <%ae>|%cn|%s", "-4").splitlines()
+    assert "users.yml" not in _git(project, "ls-files")  # password hashes stay out of git
     assert log == [
         "lan <lan@example.com>|OpenTabular server|Add dashboard mine",
         "lan <lan@example.com>|OpenTabular server|Add data from targets.csv: Targets",

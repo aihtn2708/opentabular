@@ -34,3 +34,48 @@ jobs:
         run: otab validate --project examples/sales --check-sources
       - name: Metric tests
         run: otab test --project examples/sales
+
+  deploy:
+    # The self-hosting files: the image runs, the Compose, Caddy, Kubernetes
+    # and systemd files are valid.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -t opentabular:ci .
+      - name: Start it with the example and check it from outside
+        run: |
+          docker run -d --name otab -p 7979:7979 -e OTAB_PASSWORD=ci-password-123 -e OTAB_EXAMPLE=sales \
+            -e OTAB_GIT_COMMIT=1 --read-only --tmpfs /tmp opentabular:ci
+          for i in $(seq 1 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' otab)" = healthy ] && break; sleep 2
+          done
+          docker inspect -f '{{.State.Health.Status}}' otab | grep -qx healthy
+          OTAB_PASSWORD=ci-password-123 sh deploy/smoke-test.sh
+          printf 'lan-password-123\n' | docker exec -i otab otab user add lan --role "Vietnam Sales" --password-stdin
+          OTAB_USER=lan OTAB_PASSWORD=lan-password-123 sh deploy/smoke-test.sh
+          docker exec otab git -C /project log --oneline | grep -q "Start of the project history"
+          docker stop -t 10 otab
+          docker logs otab | tail -20
+      - name: Refuses to start in public without a password
+        run: |
+          ! docker run --rm opentabular:ci 2>&1 | tee /dev/stderr | grep -q "Explorer:"
+      - name: Compose file
+        working-directory: deploy/compose
+        run: OTAB_DOMAIN=bi.example.com docker compose config --quiet
+      - name: Caddyfile
+        run: |
+          for domain in bi.example.com :80; do
+            docker run --rm -e OTAB_DOMAIN=$domain -v "$PWD/deploy/compose/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 \
+              caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile
+          done
+      - name: Kubernetes manifest
+        run: |
+          docker run --rm -v "$PWD/deploy/kubernetes:/m:ro" ghcr.io/yannh/kubeconform:v0.6.7 \
+            -strict -summary -kubernetes-version 1.30.0 /m/opentabular.yaml
+      - name: systemd unit
+        run: |
+          sudo python3 -m venv /opt/opentabular && sudo /opt/opentabular/bin/pip install -q .
+          systemd-analyze verify deploy/systemd/opentabular.service
+      - name: Shell scripts
+        run: shellcheck deploy/*.sh deploy/systemd/install.sh

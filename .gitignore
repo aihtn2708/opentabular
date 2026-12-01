@@ -5,3 +5,5 @@ dist/
 build/
 *.duckdb
 .venv/
+deploy/wheels/*.whl
+deploy/compose/.env

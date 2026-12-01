@@ -9,7 +9,7 @@ Turned on in opentabular.yml (or with OTAB_GIT_COMMIT=1):
 The project folder must be inside a git repository. Each commit holds the
 files under definition/, dashboards/, data/ and opentabular.yml as they are
 after the change; .gitignore decides what is left out (large data files, for
-example). The author is the person who made the change, from their `email`
+example). users.yml, with the password hashes, is never part of a commit. The author is the person who made the change, from their `email`
 in security.users when given; the committer is the server.
 
 A failed commit or push never undoes the change: it is logged, and the files
@@ -25,7 +25,7 @@ import threading
 from pathlib import Path
 
 log = logging.getLogger("opentabular.history")
-_PATHS = ("definition", "dashboards", "data", "apps", "opentabular.yml")
+_PATHS = ("definition", "dashboards", "data", "apps", "opentabular.yml", ".gitignore")
 _push_lock = threading.Lock()
 
 

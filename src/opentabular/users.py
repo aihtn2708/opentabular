@@ -1,7 +1,11 @@
-"""Edit the people who can sign in: `security.users` in opentabular.yml.
+"""Edit the people who can sign in.
 
-The rest of the file is kept as it is, comments included. The `security:`
-section itself is rewritten, so comments inside it are not kept.
+They are kept in `users.yml` next to opentabular.yml (named by
+`security.users_file`), so password hashes stay out of the model's git
+history; `users.yml` is added to .gitignore. A project that already lists
+users inline under `security.users` keeps them there; in that case the
+`security:` section of opentabular.yml is rewritten (comments inside it are
+not kept) and the rest of the file stays as it is.
 """
 from __future__ import annotations
 
@@ -44,12 +48,43 @@ def _write_security(path: Path, security: dict) -> None:
         raise UserError("opentabular.yml could not be updated safely; edit security.users by hand")
 
 
-def _security(project) -> tuple[Path, dict, list]:
-    path = _config_file(project)
-    config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    security = dict(config.get("security") or {})
-    users = list(security.get("users") or [])
-    return path, security, users
+USERS_FILE = "users.yml"
+
+
+class _Store:
+    """Where the users of a project are written."""
+
+    def __init__(self, project):
+        self.config_path = _config_file(project)
+        config = yaml.safe_load(self.config_path.read_text(encoding="utf-8")) or {}
+        self.security = dict(config.get("security") or {})
+        self.inline = bool(self.security.get("users")) and not self.security.get("users_file")
+        if self.inline:
+            self.users = list(self.security["users"])
+            self.users_path = None
+        else:
+            self.users_path = Path(project.root) / str(self.security.get("users_file") or USERS_FILE)
+            data = yaml.safe_load(self.users_path.read_text(encoding="utf-8")) if self.users_path.is_file() else None
+            self.users = list((data.get("users") if isinstance(data, dict) else data) or [])
+
+    def save(self) -> None:
+        if self.inline:
+            self.security["users"] = self.users
+            return _write_security(self.config_path, self.security)
+        if not self.security.get("users_file"):
+            self.security["users_file"] = self.users_path.name
+            self.security.pop("users", None)
+            _write_security(self.config_path, self.security)
+        text = ("# People who can sign in; see `otab user --help`. Keep this file out of git.\n"
+                + yaml.safe_dump({"users": self.users}, sort_keys=False, allow_unicode=True, width=120))
+        tmp = self.users_path.with_suffix(".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        tmp.chmod(0o600)
+        tmp.replace(self.users_path)
+        ignore = self.users_path.parent / ".gitignore"
+        lines = ignore.read_text(encoding="utf-8").splitlines() if ignore.exists() else []
+        if self.users_path.name not in lines:
+            ignore.write_text("\n".join(lines + [self.users_path.name]) + "\n", encoding="utf-8")
 
 
 def upsert_user(project, name: str, password_hash: str, roles: list[str], editor: bool = False,
@@ -61,7 +96,8 @@ def upsert_user(project, name: str, password_hash: str, roles: list[str], editor
         if r.casefold() not in project.model.roles:
             known = ", ".join(x.name for x in project.model.roles.values()) or "none"
             raise UserError(f"the model has no role named {r!r} (roles: {known})")
-    path, security, users = _security(project)
+    store = _Store(project)
+    users = store.users
     entry: dict = {"name": name, "password_hash": password_hash}
     if roles:
         entry["roles"] = roles
@@ -77,25 +113,24 @@ def upsert_user(project, name: str, password_hash: str, roles: list[str], editor
             users[k], replaced = entry, True
     if not replaced:
         users.append(entry)
-    security["users"] = users
-    _write_security(path, security)
+    store.save()
     return replaced
 
 
 def set_password(project, name: str, password_hash: str) -> None:
-    path, security, users = _security(project)
-    for spec in users:
+    store = _Store(project)
+    for spec in store.users:
         if isinstance(spec, dict) and str(spec.get("name", "")).casefold() == name.casefold():
             spec["password_hash"] = password_hash
-            security["users"] = users
-            return _write_security(path, security)
+            return store.save()
     raise UserError(f"no user named {name!r}")
 
 
 def remove_user(project, name: str) -> None:
-    path, security, users = _security(project)
-    kept = [u for u in users if not (isinstance(u, dict) and str(u.get("name", "")).casefold() == name.casefold())]
-    if len(kept) == len(users):
+    store = _Store(project)
+    kept = [u for u in store.users
+            if not (isinstance(u, dict) and str(u.get("name", "")).casefold() == name.casefold())]
+    if len(kept) == len(store.users):
         raise UserError(f"no user named {name!r}")
-    security["users"] = kept
-    _write_security(path, security)
+    store.users[:] = kept
+    store.save()
