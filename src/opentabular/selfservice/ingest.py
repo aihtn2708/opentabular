@@ -24,7 +24,7 @@ from pathlib import Path
 
 import yaml
 
-from . import tmdl_edit
+from opentabular.model import edit as tmdl_edit
 
 TABULAR = {".csv", ".tsv", ".parquet"}
 EXCEL = {".xlsx", ".xlsm"}
@@ -146,7 +146,7 @@ def _excel_to_csv(path: Path, data_dir: Path) -> list[tuple[str, Path]]:
 
     book = openpyxl.load_workbook(path, read_only=True, data_only=True)
     out = []
-    sheets = [s for s in book.worksheets]
+    sheets = list(book.worksheets)
     for sheet in sheets:
         rows = [r for r in sheet.iter_rows(values_only=True) if any(v is not None for v in r)]
         if len(rows) < 2:
@@ -185,7 +185,7 @@ def _profile(con, path: Path, name: str, rel: str, taken_cols: set[str] | None =
     rel_sql = _reader(path)
     try:
         described = con.execute(f"DESCRIBE SELECT * FROM {rel_sql}").fetchall()
-    except Exception as e:  # noqa: BLE001 - DuckDB reports what it could not read
+    except Exception as e:
         raise ImportError_(f"{path.name}: could not read the file: {e}") from None
     if not described:
         raise ImportError_(f"{path.name}: the file has no columns")
@@ -201,7 +201,7 @@ def _profile(con, path: Path, name: str, rel: str, taken_cols: set[str] | None =
             parts.append("NULL")
     try:
         stats = con.execute(f"SELECT {', '.join(parts)} FROM {rel_sql}").fetchone()
-    except Exception as e:  # noqa: BLE001 - unreadable values or odd column names
+    except Exception as e:
         raise ImportError_(f"{path.name}: could not read the file: {e}") from None
     rows = int(stats[0])
     if rows == 0:
@@ -236,9 +236,8 @@ def _is_measure_column(table: TableProfile, c: ColumnProfile) -> bool:
         return False
     if c.words & (_ID_WORDS | _PERIOD_WORDS):
         return False
-    if c.data_type == "int64" and c.unique and table.rows > 20:  # a running number
-        return False
-    return True
+    is_running_number = c.data_type == "int64" and c.unique and table.rows > 20
+    return not is_running_number
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +349,7 @@ def import_files(root: str | Path, files: list[str | Path], move: bool = False) 
     Files already inside `<root>/data` are used where they are."""
     import duckdb
 
-    from .project import Project, ProjectError
+    from opentabular.project import Project, ProjectError
 
     root = Path(root).resolve()
     cfg = ensure_project(root)
@@ -361,7 +360,7 @@ def import_files(root: str | Path, files: list[str | Path], move: bool = False) 
     data_dir.mkdir(exist_ok=True)
     try:
         project = Project.load(root) if any((root / "definition").rglob("*.tmdl")) else None
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         raise ImportError_(f"the project's model has errors; fix them first: {e}") from None
     existing = project.model if project and project.model.tables else None
     taken_tables = {t.name.casefold() for t in existing.tables.values()} if existing else set()
@@ -424,7 +423,7 @@ def import_files(root: str | Path, files: list[str | Path], move: bool = False) 
     try:
         project = Project.load(root)
         engine = project.engine()
-    except (ProjectError, Exception) as e:  # noqa: BLE001
+    except (ProjectError, Exception) as e:
         raise ImportError_(f"the generated model could not be loaded: {e}") from None
     rels = _find_relationships(project, engine, profiles)
     for frm, to in rels:
@@ -513,11 +512,11 @@ def _ensure_calendar(root: Path, project, new: list[TableProfile], result: Impor
                 try:
                     a, b = engine.query(f'SELECT MIN(CAST("{c.physical_name}" AS DATE)), '
                                         f'MAX(CAST("{c.physical_name}" AS DATE)) FROM {project.relation_for(t)}')[0]
-                except Exception:  # noqa: BLE001 - a column that is not really a date
+                except Exception:
                     continue
                 if a is not None:
                     lo, hi = (a if lo is None else min(lo, a)), (b if hi is None else max(hi, b))
-    if lo is None:
+    if lo is None or hi is None:
         return None
     if cal is None or generated:
         start, end = dt.date(lo.year, 1, 1), dt.date(hi.year, 12, 31)

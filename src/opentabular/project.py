@@ -20,14 +20,20 @@ from typing import Any
 
 import yaml
 
-from .compiler import CompileError, CompiledQuery, OutputColumn, Query, QueryCompiler, UnsupportedError
-from .lineage import measure_lineage, used_by
-from .model import Measure, Model, Table
-from .security import Identity, SecurityError, hidden_objects, row_filters
-from .tmdl import load_model
-
-from .connections import FILE_READERS as _FILE_READERS
-from .connections import ConnectionError_, Engine, open_engine
+from opentabular.engine import (
+    CompiledQuery,
+    CompileError,
+    OutputColumn,
+    Query,
+    QueryCompiler,
+    UnsupportedError,
+)
+from opentabular.engine.connections import FILE_READERS as _FILE_READERS
+from opentabular.engine.connections import ConnectionError_, Engine, open_engine
+from opentabular.engine.lineage import measure_lineage, used_by
+from opentabular.model import Measure, Model, Table
+from opentabular.model.tmdl import load_model
+from opentabular.security import Identity, SecurityError, hidden_objects, row_filters
 
 CONFIG_NAME = "opentabular.yml"
 
@@ -63,7 +69,7 @@ class Project:
 
     # -- loading ---------------------------------------------------------
     @classmethod
-    def load(cls, path: str | Path = ".") -> "Project":
+    def load(cls, path: str | Path = ".") -> Project:
         path = Path(path)
         if path.is_file() and path.suffix in (".yml", ".yaml"):
             cfg_file, root = path, path.parent
@@ -82,7 +88,7 @@ class Project:
         if isinstance(security, dict) and security.get("users_file"):
             # People and password hashes kept apart from the model, out of git.
             users_path = root / str(security["users_file"])
-            users = []
+            users: list = []
             if users_path.is_file():
                 data = yaml.safe_load(users_path.read_text(encoding="utf-8")) or []
                 users = data.get("users", []) if isinstance(data, dict) else data
@@ -180,8 +186,8 @@ class Project:
                 identity: Identity | None = None) -> Result:
         """Run a DAX query (EVALUATE ...). Columns are named as Power BI names
         them: Table[Column] for columns, [Name] for measures."""
-        from .dax import ast as A
-        from .dax.query import DaxQueryError, parse_dax_query
+        from opentabular.dax import ast as A
+        from opentabular.dax.query import DaxQueryError, parse_dax_query
 
         try:
             dq = parse_dax_query(text)
@@ -223,13 +229,13 @@ class Project:
         ]
         compiler = self.compiler()
         for role in self.model.roles.values():
-            for table, dax in role.table_filters.items():
+            for filtered, dax in role.table_filters.items():
                 try:
-                    QueryCompiler(self.model, self.relation_for, row_filters={table: dax}, user="someone")
+                    QueryCompiler(self.model, self.relation_for, row_filters={filtered: dax}, user="someone")
                 except (UnsupportedError, CompileError) as e:
                     level = "unsupported" if isinstance(e, UnsupportedError) else "error"
                     issues.append(Issue(level, f"role '{role.name}'", str(e)))
-                except Exception as e:  # noqa: BLE001 - unknown table and the like
+                except Exception as e:
                     issues.append(Issue("error", f"role '{role.name}'", str(e)))
         sample = next((m for m in self.model.all_measures() if not m.is_hidden), None)
         for table in self.model.tables.values():
@@ -263,7 +269,7 @@ class Project:
                     issues.append(Issue(
                         "info", where, "no description (/// comment); AI clients rely on descriptions"
                     ))
-        from . import dashboards
+        from opentabular.selfservice import dashboards
 
         found, broken = dashboards.load_all(self.root)
         issues += [Issue("error", "dashboard", e) for e in broken]
@@ -280,7 +286,7 @@ class Project:
                 rel = self.relation_for(table)
                 try:
                     have = engine.columns(rel)
-                except Exception as e:  # noqa: BLE001 - surface any driver error
+                except Exception as e:
                     issues.append(Issue("error", f"'{table.name}'", f"cannot read {rel}: {e}"))
                     continue
                 for c in cols:
@@ -330,7 +336,7 @@ class Project:
             tables.append({
                 "name": t.name,
                 "description": t.description,
-                **({"calculation_items": [i.name for i in t.calc_items]} if t.is_calc_group else {}),
+                **({"calculation_items": [i.name for i in t.calc_items or []]} if t.is_calc_group else {}),
                 "columns": [
                     {"ref": f"'{t.name}'[{c.name}]", "name": c.name, "type": c.data_type,
                      "description": c.description}
@@ -391,7 +397,7 @@ class Project:
         words = [w for w in text.casefold().split() if w]
         if not words:
             return []
-        table_ok, column_ok, measure_ok = self._can_see(identity)
+        _table_ok, column_ok, measure_ok = self._can_see(identity)
         hits: list[tuple[int, dict]] = []
 
         def score(name: str, *others: str | None) -> int:

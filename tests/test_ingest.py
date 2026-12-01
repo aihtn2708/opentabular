@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 from opentabular import Project, Query
-from opentabular.ingest import ImportError_, friendly, import_files
-from opentabular.tmdl_edit import EditError, add_sources, delete_measure, upsert_measure
+from opentabular.model.edit import EditError, add_sources, delete_measure, upsert_measure
+from opentabular.selfservice.ingest import ImportError_, friendly, import_files
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "examples" / "sales" / "data"

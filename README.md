@@ -202,7 +202,7 @@ HTTP API: `GET /api/model`, `POST /api/query`, `POST /api/dax`, `POST /api/ask`,
 `GET /api/measures/<name>`, `GET /api/search?q=`, `GET /api/dashboards`,
 `POST /api/dashboards/<name>/run`, `GET /api/values?column=`. Editors also have
 `POST /api/data/upload`, `POST /api/measures` and `POST /api/dashboards/<name>`; the full
-list is at the top of `src/opentabular/server.py`.
+list is at the top of `src/opentabular/server/app.py`.
 
 ## DAX queries
 

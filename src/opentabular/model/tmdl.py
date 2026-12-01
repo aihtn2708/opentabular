@@ -18,7 +18,15 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .model import CalcItem, Column, Measure, Model, Relationship, Role, Table
+from opentabular.model import (
+    CalcItem,
+    Column,
+    Measure,
+    Model,
+    Relationship,
+    Role,
+    Table,
+)
 
 
 class TmdlError(Exception):
@@ -36,11 +44,11 @@ class Node:
     name: str | None = None
     expr: str | None = None  # default property / expression after `=`
     props: dict[str, object] = field(default_factory=dict)
-    children: list["Node"] = field(default_factory=list)
+    children: list[Node] = field(default_factory=list)
     description: str | None = None
     line: int = 0
 
-    def child(self, type_: str) -> "Node | None":
+    def child(self, type_: str) -> Node | None:
         for c in self.children:
             if c.type.lower() == type_.lower():
                 return c

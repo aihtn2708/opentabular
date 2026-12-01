@@ -30,7 +30,7 @@ import hmac
 import os
 from dataclasses import dataclass, field
 
-from .model import Model
+from opentabular.model import Model
 
 _ALGO = "pbkdf2_sha256"
 _ITERATIONS = 600_000
@@ -101,8 +101,9 @@ def hidden_objects(model: Model, identity: Identity | None) -> tuple[set[str], s
     when every role the person holds hides it."""
     if identity is None or identity.admin or not identity.roles:
         return set(), set()
-    roles = [model.roles.get(r.casefold()) for r in identity.roles]
-    if any(r is None for r in roles):
+    found = [model.roles.get(r.casefold()) for r in identity.roles]
+    roles = [r for r in found if r is not None]
+    if len(roles) != len(found):
         return set(), set()  # row_filters reports the unknown role
     tables = None
     columns = None
@@ -137,7 +138,7 @@ def row_filters(model: Model, identity: Identity | None) -> dict[str, str]:
     out: dict[str, str] = {}
     tables = {t.casefold(): t for role in roles for t in role.table_filters}
     for key, table in tables.items():
-        parts = []
+        parts: list[str] = []
         for role in roles:
             dax = next((f for t, f in role.table_filters.items() if t.casefold() == key), None)
             if dax is None:  # this role allows every row of the table

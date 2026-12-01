@@ -15,7 +15,7 @@ import urllib.request
 
 import pytest
 
-from opentabular import CompileError, Project, Query
+from opentabular import CompileError, Query
 from opentabular.security import Identity, hash_password, verify_password
 from opentabular.server import make_server
 
@@ -111,7 +111,9 @@ def test_each_signed_in_user_sees_their_own_rows(tiny, tmp_path):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
 
-    def ask(user, pw, path="/api/query", body={"measures": ["Total"]}):
+    query = {"measures": ["Total"]}
+
+    def ask(user, pw, path="/api/query", body=query):  # body=None sends a GET
         headers = {"Authorization": "Basic " + base64.b64encode(f"{user}:{pw}".encode()).decode()}
         data = json.dumps(body).encode() if body is not None else None
         try:
@@ -137,7 +139,7 @@ def test_each_signed_in_user_sees_their_own_rows(tiny, tmp_path):
 
 
 def test_preview_role_and_metric_tests_as_a_viewer(tiny, tmp_path):
-    from opentabular.testing import run_tests
+    from opentabular.metric_tests import run_tests
 
     server = make_server(tiny.root, port=0, preview=Identity("preview", ["Bikes Only"]))
     threading.Thread(target=server.serve_forever, daemon=True).start()

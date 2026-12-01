@@ -38,11 +38,13 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
-from .compiler import CompileError, Query
+from opentabular.engine import CompileError, Query
 
-_STOP = set("""a an the of in on for to by per and or with is are was were what which who how much many show me
-give list tell all total each every our my their its from at as be do does did there this that these those
-please can could would you i we it value values number numbers than over across between""".split())
+_STOP = frozenset((
+    "a an the of in on for to by per and or with is are was were what which who how much many show me "
+    "give list tell all total each every our my their its from at as be do does did there this that these those "
+    "please can could would you i we it value values number numbers than over across between"
+).split())
 _SYNONYMS = {
     "revenue": ["sales"], "turnover": ["sales"], "income": ["sales"], "sold": ["sales", "quantity"],
     "profit": ["margin"], "earnings": ["margin"], "qty": ["quantity"], "units": ["quantity"],
@@ -296,9 +298,9 @@ def interpret(question: str, cat: Catalogue) -> Plan:
         if i in taken or w not in _GRAINS:
             continue
         for want in _GRAINS[w]:
-            c = next((c for c in cat.columns if " ".join(_tokens(c["name"])) == want), None)
-            if c is not None:
-                group(c)
+            grain_col: dict | None = next((c for c in cat.columns if " ".join(_tokens(c["name"])) == want), None)
+            if grain_col is not None:
+                group(grain_col)
                 taken.add(i)
                 break
 
@@ -397,7 +399,7 @@ class AIConfig:
     timeout: float = 60.0
 
     @classmethod
-    def from_project(cls, config: dict) -> "AIConfig | None":
+    def from_project(cls, config: dict) -> AIConfig | None:
         spec = config.get("ai") or {}
         if not isinstance(spec, dict):
             raise AskError("opentabular.yml: ai must be a mapping with base_url and model")
@@ -405,7 +407,9 @@ class AIConfig:
         model = os.environ.get("OTAB_AI_MODEL") or spec.get("model")
         if not base or not model:
             return None
-        key = os.environ.get("OTAB_AI_KEY") or (os.environ.get(spec["api_key_env"]) if spec.get("api_key_env") else None)
+        key = os.environ.get("OTAB_AI_KEY")
+        if not key and spec.get("api_key_env"):
+            key = os.environ.get(spec["api_key_env"])
         return cls(str(base).rstrip("/"), str(model), key, float(spec.get("timeout", 60)))
 
 

@@ -4,14 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OpenTabular explorer</title>
+<link rel="stylesheet" href="/static/base.css">
 <style>
-  :root { color-scheme: light dark; --bg:#fcfcfb; --panel:#f2f1ed; --rule:#e6e5e0; --ink:#0b0b0b; --ink-2:#52514e;
-    --pick:#e4eefb; --pick-edge:#2a78d6; --danger:#a12622; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#1a1a19; --panel:#252523; --rule:#31302d; --ink:#f0efec;
-    --ink-2:#c3c2b7; --pick:#1d2f47; --pick-edge:#3987e5; --danger:#f08a85; } }
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--ink);
-    font: 14px/1.45 "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
   .shell { display:grid; grid-template-columns: 280px minmax(0,1fr) 340px; min-height:100vh; }
   aside, main, .working { padding:20px; }
   aside { border-right:1px solid var(--rule); overflow:auto; max-height:100vh; position:sticky; top:0; }
@@ -98,16 +92,11 @@
     <div id="inspect"></div>
   </section>
 </div>
+<script src="/static/ui.js"></script>
 <script src="/sdk.js"></script>
 <script>
 (async function () {
-  const $ = id => document.getElementById(id);
-  const el = (tag, attrs = {}, ...kids) => {
-    const n = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs)) k.startsWith('on') ? n.addEventListener(k.slice(2), v) : n.setAttribute(k, v);
-    n.append(...kids.filter(k => k !== null));
-    return n;
-  };
+  const { $, el } = ui;
   const state = { measures: [], groupBy: [], filters: [], orderBy: [], limit: [] };
   const params = new URLSearchParams(location.hash.slice(1));
   for (const key of Object.keys(state)) state[key] = params.getAll(key);
@@ -222,7 +211,7 @@
     $('save').hidden = !model.can_edit || !state.measures.length;
     if ($('save').hidden) return;
     if (!boards) {
-      try { boards = (await (await fetch('/api/dashboards')).json()).dashboards || []; } catch { boards = []; }
+      try { boards = (await ui.get('/api/dashboards')).dashboards || []; } catch { boards = []; }
       $('save-to').replaceChildren(...boards.map(b => el('option', { value: b.name }, b.title)),
         el('option', { value: '' }, 'A new dashboard'));
       $('save-new').hidden = $('save-to').value !== '';
@@ -240,13 +229,9 @@
     if (state.orderBy.length && by.length) tile.order_by = [...state.orderBy];
     if (state.limit.length) tile.limit = +state.limit[0];
     let name = $('save-to').value, spec;
-    const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-      .then(async r => { const d = await r.json(); if (!r.ok) throw new Error(d.error || r.statusText); return d; });
     try {
       if (name) {
-        const r = await fetch('/api/dashboards/' + encodeURIComponent(name));
-        spec = await r.json();
-        if (!r.ok) throw new Error(spec.error);
+        spec = await ui.get('/api/dashboards/' + encodeURIComponent(name));
         delete spec.name;
       } else {
         const title = $('save-new').value.trim();
@@ -255,7 +240,7 @@
         spec = { title, tiles: [] };
       }
       spec.tiles.push(tile);
-      await post('/api/dashboards/' + encodeURIComponent(name), { dashboard: spec, original: $('save-to').value || null });
+      await ui.post('/api/dashboards/' + encodeURIComponent(name), { dashboard: spec, original: $('save-to').value || null });
       boards = null;
       $('save-done').replaceChildren('Added. ', el('a', { href: '/dashboards/' + encodeURIComponent(name) }, 'Open ' + spec.title));
       drawSave();
@@ -278,10 +263,7 @@
     if (!question) return;
     $('ask-read').textContent = 'Reading the question…';
     try {
-      const res = await fetch('/api/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question }) });
-      const out = await res.json();
-      if (!res.ok) throw new Error(out.error || res.statusText);
+      const out = await ui.post('/api/ask', { question });
       Object.assign(state, { measures: out.query.measures, groupBy: out.query.group_by, filters: out.query.filters,
         orderBy: out.query.order_by, limit: out.query.limit ? [String(out.query.limit)] : [] });
       update();

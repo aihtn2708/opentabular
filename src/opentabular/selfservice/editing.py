@@ -8,14 +8,15 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from typing import Any
 
-from .compiler import CompileError, Query, UnsupportedError
-from .ingest import SUPPORTED, ImportError_, import_files
-from .lineage import used_by
-from .project import Project, ProjectError
-from .security import Identity
-from .tmdl import TmdlError
-from .tmdl_edit import EditError, delete_measure, upsert_measure
+from opentabular.engine import CompileError, Query, UnsupportedError
+from opentabular.engine.lineage import used_by
+from opentabular.model.edit import EditError, delete_measure, upsert_measure
+from opentabular.model.tmdl import TmdlError
+from opentabular.project import Project, ProjectError
+from opentabular.security import Identity
+from opentabular.selfservice.ingest import SUPPORTED, ImportError_, import_files
 
 MAX_UPLOAD = int(float(os.environ.get("OTAB_MAX_UPLOAD_MB", "200")) * 1024 * 1024)
 
@@ -74,7 +75,7 @@ def save_upload(root: Path, filename: str, stream, length: int) -> dict:
     try:
         result = import_files(root, [target], move=True)
         Project.load(root)  # the whole model must still load
-    except Exception as e:  # noqa: BLE001 - whatever failed, leave the project as it was
+    except Exception as e:
         _restore(root, saved)
         if target.exists():
             target.unlink()
@@ -108,8 +109,9 @@ def save_measure(root: Path, body: dict) -> dict:
     saved = _snapshot(root)
     definition = root / str(project.config.get("model", "definition"))
     try:
-        if old_name.casefold() != name.casefold() and project.model.find_measure(old_name) is not None:
-            dependents = used_by(project.model, project.model.find_measure(old_name))
+        renamed = project.model.find_measure(old_name) if old_name.casefold() != name.casefold() else None
+        if renamed is not None:
+            dependents = used_by(project.model, renamed)
             if dependents:
                 raise ChangeRefused(f"[{old_name}] is used by {', '.join(f'[{d}]' for d in dependents)}; "
                                     "renaming it would break them")
@@ -120,7 +122,10 @@ def save_measure(root: Path, body: dict) -> dict:
         upsert_measure(definition, table_obj.name, name, expression, body.get("description") or None,
                        body.get("format") or None, body.get("folder") or None)
         reloaded = Project.load(root)
-        reloaded.compiler().check_measure(reloaded.model.find_measure(name))
+        saved_measure = reloaded.model.find_measure(name)
+        if saved_measure is None:
+            raise ChangeRefused(f"[{name}] was not written")
+        reloaded.compiler().check_measure(saved_measure)
     except UnsupportedError as e:
         _restore(root, saved)
         raise ChangeRefused(f"not saved: {_short(e, name)}") from None
@@ -162,7 +167,7 @@ def preview_measure(project: Project, expression: str, identity: Identity | None
 def data_summary(project: Project) -> dict:
     """Tables with their files, sizes, columns and measures."""
     engine = project.engine()
-    tables = []
+    tables: list[dict[str, Any]] = []
     for t in project.model.tables.values():
         if t.is_calc_group:
             tables.append({"name": t.name, "kind": "calculation group",
@@ -171,12 +176,12 @@ def data_summary(project: Project) -> dict:
         src = project._source(t)
         try:
             rows = engine.query(f"SELECT COUNT(*) FROM {project.relation_for(t)}")[0][0]
-        except Exception:  # noqa: BLE001 - a broken binding shows as unknown
+        except Exception:
             rows = None
         tables.append({
             "name": t.name, "kind": "table", "description": t.description, "file": src.get("file"),
             "relation": src.get("table"), "rows": rows,
-            "key": (project.model.key_column(t.name).name if project.model.key_column(t.name) else None),
+            "key": key.name if (key := project.model.key_column(t.name)) else None,
             "columns": [{"name": c.name, "type": c.data_type, "calculated": c.expression is not None}
                         for c in t.columns.values()],
             "measures": [{"name": m.name, "expression": m.expression, "description": m.description,

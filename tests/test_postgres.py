@@ -158,7 +158,7 @@ def test_every_example_measure_matches_duckdb(sales, pg_sales, group_by, filters
 
 
 def test_dax_query_source_check_and_metric_tests_on_postgres(pg_sales, pg_tiny):
-    from opentabular.testing import run_tests
+    from opentabular.metric_tests import run_tests
 
     rows = pg_tiny.run_dax('EVALUATE SUMMARIZECOLUMNS(Product[Category], "T", [Total]) ORDER BY [T] DESC', True).records()
     assert [r["[T]"] for r in rows] == [1500, 150, 50]
