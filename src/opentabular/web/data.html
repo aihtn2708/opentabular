@@ -215,16 +215,21 @@
   });
 
   async function upload(files) {
+    const done = [];
     for (const f of files) {
-      say('upload-msg', `Adding ${f.name}…`);
+      say('upload-msg', [...done, `Adding ${f.name}…`].join('\n'));
       try {
         const r = await api('/api/data/upload?name=' + encodeURIComponent(f.name), { method: 'POST', body: f });
         const lines = r.tables.map(t => `Added '${t.name}': ${t.rows.toLocaleString()} rows, ${t.columns.length} columns.`);
         if (r.relationships.length) lines.push('Linked: ' + r.relationships.join('; ') + '.');
         if (r.measures.length) lines.push('Starter measures: ' + r.measures.map(m => `[${m}]`).join(', ') + '.');
         lines.push(...r.notes);
-        say('upload-msg', lines.join('\n'), 'ok');
-      } catch (e) { say('upload-msg', `${f.name} was not added: ${e.message}`, 'bad'); return load(); }
+        done.push(lines.join('\n'));
+        say('upload-msg', done.join('\n\n'), 'ok');
+      } catch (e) {
+        say('upload-msg', [...done, `${f.name} was not added: ${e.message}`].join('\n\n'), 'bad');
+        return load();
+      }
     }
     load();
   }

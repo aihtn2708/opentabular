@@ -31,6 +31,12 @@ image, so nothing is lost when the service restarts.
 To serve your own project, replace `examples/sales` in the `Dockerfile` with your
 project folder.
 
+The free service's disk is reset on every restart and deploy. Files uploaded on the
+Data page, measures edited there and dashboards built there are lost then. On this
+option, treat the browser as a place to try things: add data and edit the model in
+your repository (`otab add-data`, or Option 2 below, where files stay on your computer)
+and push, so the next deploy carries them.
+
 ## Option 2: Cloudflare Quick Tunnel (from your computer, no cost)
 
 ```bash
@@ -41,7 +47,8 @@ cloudflared tunnel --url http://localhost:7979
 ```
 
 `cloudflared` prints a temporary `trycloudflare.com` URL that works while both
-commands run. To admit only named people, add
+commands run. Everything people add through the browser (data, measures,
+dashboards) is written to the project folder on your computer, ready to commit. To admit only named people, add
 `--allowed-mail 'you@example.com,colleague@example.com'` to the tunnel command;
 visitors then confirm a one-time code sent to their email.
 

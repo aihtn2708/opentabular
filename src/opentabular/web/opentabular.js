@@ -315,6 +315,7 @@
     padding:4px 6px;border-radius:6px;font-size:13.5px}
   .otab-bar-row:hover,.otab-bar-row.otab-selected{background:var(--otab-panel)}
   .otab-bar-row.otab-clickable{cursor:pointer}
+  .otab-bars:has(.otab-selected) .otab-bar-row:not(.otab-selected) .otab-bar{opacity:.35}
   .otab-table tr.otab-clickable{cursor:pointer}.otab-table tr.otab-clickable:hover td,.otab-table tr.otab-selected td{background:var(--otab-panel)}
   .otab-pin{stroke:var(--otab-series-1);stroke-width:1.5;stroke-dasharray:3 3}
   .otab-bar-row:focus-visible{outline:2px solid var(--otab-series-1);outline-offset:1px}

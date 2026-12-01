@@ -38,7 +38,7 @@
   .list a { font-size:16px; font-weight:600; text-decoration:none; color:var(--ink); }
   .list a:hover { color:var(--pick-edge); }
   /* slicers and active filters */
-  .filters { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 0 18px; min-height:34px; }
+  .filters { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 0 18px; }
   .slicer { position:relative; }
   .slicer > summary { list-style:none; cursor:pointer; border:1px solid var(--rule); border-radius:999px; padding:5px 12px; }
   .slicer > summary::-webkit-details-marker { display:none; }
@@ -227,7 +227,9 @@
       const has = Object.keys(sel).length;
       history.replaceState(null, '', location.pathname + (has ? '#sel=' + encodeURIComponent(JSON.stringify(sel)) : ''));
     };
-    const filtersNow = () => Object.entries(sel).filter(([, v]) => v.length).map(([ref, v]) => daxFilter(ref, v));
+    const filtersNow = (except = []) => Object.entries(sel)
+      .filter(([ref, v]) => v.length && !except.some(e => norm(e) === norm(ref)))
+      .map(([ref, v]) => daxFilter(ref, v));
     function toggle(ref, value) {
       const key = Object.keys(sel).find(k => norm(k) === norm(ref)) || ref;
       const list = sel[key] || [];
@@ -307,14 +309,13 @@
       }
       if (Object.keys(sel).length) bar.append(el('button', { type: 'button', class: 'quiet',
         onclick: () => { sel = {}; setHash(); draw(); } }, 'Clear filters'));
-      parts.push(bar);
+      if (bar.children.length) parts.push(bar);
       // tiles
       const grid = el('div', { class: 'grid' + (editing ? ' editing' : '') });
       if (!draft.tiles.length) {
         parts.push(el('p', { class: 'empty' }, editing ? 'No tiles yet. Choose Add tile to put a number or a chart here.'
           : 'This dashboard has no tiles yet.'));
       }
-      const filters = filtersNow();
       const boxes = draft.tiles.map((t, i) => {
         const width = t.width || (t.type === 'number' ? 1 : 2);
         const body = el('div', {}, el('p', { class: 'meta' }, 'Loading…'));
@@ -327,12 +328,16 @@
           el('button', { type: 'button', class: 'quiet danger', onclick: () => { draft.tiles.splice(i, 1); draw(); } }, 'Remove'));
         const title = t.title || [t.measures.join(', '), t.group_by && t.group_by.length ? 'by ' + t.group_by.map(colName).join(', ') : ''].join(' ');
         grid.append(el('section', { class: `tile w${width}`, 'aria-label': title },
-          el('h3', {}, el('span', {}, title), tools), body));
+          el('h3', {}, el('span', {}, title), tools),
+          t.filters && t.filters.length ? el('p', { class: 'meta', style: 'margin:-4px 0 8px' }, 'Only ' + t.filters.join(' and ')) : null,
+          body));
         return body;
       });
       parts.push(grid);
       app.replaceChildren(...parts);
-      draft.tiles.forEach((t, i) => fill(boxes[i], t, filters));
+      // Slicers filter every tile; a click on a tile filters the others and marks the clicked value.
+      const own = t => (t.type === 'number' ? [] : t.group_by || []).filter(g => !inSlicers.has(norm(g)));
+      draft.tiles.forEach((t, i) => fill(boxes[i], t, filtersNow(own(t))));
     }
 
     async function fill(box, t, filters) {
