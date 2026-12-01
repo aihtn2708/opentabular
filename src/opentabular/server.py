@@ -8,6 +8,12 @@
     POST /api/dax              run DAX queries: {"queries": [{"query": "EVALUATE ..."}]}
     GET  /api/measures/<name>  definition, owner, trust level and lineage
     GET  /api/search?q=...     find measures and columns
+    GET  /data                 add data and edit measures (editors)
+    GET  /api/data             tables, files, row counts and measures (editors)
+    POST /api/data/upload?name=sales.csv   add a CSV, Excel or Parquet file (editors)
+    POST /api/measures         add or change a measure (editors)
+    POST /api/measures/delete  delete a measure (editors)
+    POST /api/measures/preview the total of a DAX expression, before saving (editors)
 
 Pages never send SQL or DAX. They ask for measures by name, and the response
 carries the SQL that ran and the trust level of each measure, so every number
@@ -41,6 +47,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .compiler import CompileError, Query
+from .editing import ChangeRefused, can_edit, data_summary, preview_measure, remove_measure, save_measure, save_upload
 from .project import Project, ProjectError
 from .security import Identity, SecurityError, load_users, verify_password
 from .tmdl import TmdlError
@@ -160,7 +167,7 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                     pass
             for u in users:
                 if u.name.casefold() == name.casefold() and verify_password(secret, u.password_hash):
-                    self.identity = Identity(u.name, u.roles, u.admin)
+                    self.identity = Identity(u.name, u.roles, u.admin, u.editor)
                     return True
             if password and hmac.compare_digest(name.encode(), user.encode()) \
                     and hmac.compare_digest(secret.encode(), password.encode()):
@@ -191,6 +198,8 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                     self._json(fn(holder.get()))
             except CompileError as e:
                 self._json({"error": str(e), "kind": type(e).__name__}, 400)
+            except ChangeRefused as e:
+                self._json({"error": str(e), "kind": "refused"}, 400)
             except (ProjectError, TmdlError, SecurityError) as e:
                 self._json({"error": str(e), "kind": "model"}, 500)
             except (ValueError, TypeError, KeyError) as e:
@@ -206,6 +215,12 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                 return
             if path in ("/", "/index.html"):
                 return self._send(200, _asset("explorer.html"), "text/html; charset=utf-8")
+            if path in ("/data", "/data/"):
+                return self._send(200, _asset("data.html"), "text/html; charset=utf-8")
+            if path == "/api/data":
+                if not self._may_edit():
+                    return
+                return self._guarded(data_summary)
             if path == "/favicon.ico":
                 return self._send(204, b"", "image/x-icon")
             if path == "/sdk.js":
@@ -216,6 +231,7 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                     **p.describe(identity=who), "apps": holder.apps(), "allow_adhoc": allow_adhoc,
                     "viewer": None if who is None else {
                         "name": who.name, "roles": who.roles, "admin": who.admin},
+                    "can_edit": can_edit(who),
                 })
             if path.startswith("/api/measures/"):
                 name = path[len("/api/measures/"):]
@@ -240,10 +256,42 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                     return self._send(200, file.read_bytes(), "text/html; charset=utf-8")
             self._json({"error": f"not found: {path}"}, 404)
 
+        def _may_edit(self) -> bool:
+            if can_edit(self.identity):
+                return True
+            self._json({"error": "you can view this model but not change it; ask its owner for editor access",
+                        "kind": "forbidden"}, 403)
+            return False
+
+        def _edit(self, route: str, query: dict) -> None:
+            if not self._may_edit():
+                return
+            root = holder.project.root
+            length = int(self.headers.get("Content-Length") or 0)
+            if route == "/api/data/upload":
+                name = (query.get("name") or [""])[0]
+                return self._guarded(lambda p: save_upload(root, name, self.rfile, length))
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+                if not isinstance(body, dict):
+                    raise ValueError("expected a JSON object")
+            except ValueError as e:
+                return self._json({"error": f"bad request: {e}", "kind": "request"}, 400)
+            who = self.identity
+            if route == "/api/measures":
+                return self._guarded(lambda p: save_measure(root, body))
+            if route == "/api/measures/delete":
+                return self._guarded(lambda p: remove_measure(root, str(body.get("name") or ""),
+                                                              bool(body.get("force"))))
+            return self._guarded(lambda p: preview_measure(p, str(body.get("expression") or ""), who))
+
         def do_POST(self) -> None:  # noqa: N802
             if not self._authorised():
                 return
-            route = urlparse(self.path).path
+            url = urlparse(self.path)
+            route = url.path
+            if route in ("/api/data/upload", "/api/measures", "/api/measures/delete", "/api/measures/preview"):
+                return self._edit(route, parse_qs(url.query))
             if route not in ("/api/query", "/api/dax"):
                 return self._json({"error": "not found"}, 404)
             try:

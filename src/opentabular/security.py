@@ -11,7 +11,11 @@ filters). Which person holds which role is deployment configuration, kept in
           roles: [Vietnam Sales]
         - name: owner
           password_hash: pbkdf2_sha256$600000$...
-          admin: true                                # sees everything
+          admin: true                                # sees everything, may edit
+        - name: bob
+          password_hash: pbkdf2_sha256$600000$...
+          roles: [Vietnam Sales]
+          editor: true                               # may add data and edit measures
 
 How roles combine (as in Power BI): for each table, a person sees the rows
 allowed by ANY of their roles; a role with no filter on a table allows all of
@@ -55,11 +59,14 @@ def verify_password(password: str, stored: str) -> bool:
 
 @dataclass
 class Identity:
-    """Who is asking. `admin` bypasses row-level security."""
+    """Who is asking. `admin` bypasses row-level security and may change the
+    model; `editor` may change the model (add data, edit measures and
+    dashboards) while still seeing only what their roles allow."""
 
     name: str | None = None
     roles: list[str] = field(default_factory=list)
     admin: bool = False
+    editor: bool = False
 
 
 @dataclass
@@ -68,6 +75,7 @@ class User:
     password_hash: str
     roles: list[str] = field(default_factory=list)
     admin: bool = False
+    editor: bool = False
 
 
 def load_users(config: dict, model: Model) -> list[User]:
@@ -79,7 +87,8 @@ def load_users(config: dict, model: Model) -> list[User]:
         for r in roles:
             if r.casefold() not in model.roles:
                 raise SecurityError(f"user {spec['name']!r}: the model has no role named {r!r}")
-        users.append(User(str(spec["name"]), str(spec["password_hash"]), roles, bool(spec.get("admin"))))
+        users.append(User(str(spec["name"]), str(spec["password_hash"]), roles, bool(spec.get("admin")),
+                          bool(spec.get("editor"))))
     if len({u.name.casefold() for u in users}) != len(users):
         raise SecurityError("security.users lists the same name twice")
     return users
