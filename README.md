@@ -13,14 +13,62 @@ The same model then serves three purposes:
 | **Self-service AI** | An MCP server lets AI agents query measures by name; the compiler writes the SQL |
 | **Data apps** | `otab serve` gives a metrics explorer and hosts HTML apps that query measures through a small JavaScript client |
 | **Security** | Row-level security roles written in TMDL apply to every query; each person signs in with their own account |
+| **Self-service BI** | Add CSV, Excel or Parquet files from the browser, edit measures, build dashboards with slicers and cross-filtering, and ask questions in plain language |
 
 Every number carries its working: definition, owner, trust level, lineage and the SQL that ran.
 
-> **Status: prototype (0.3).** A documented subset of DAX is compiled. It runs on DuckDB and
+> **Status: prototype (0.6).** A documented subset of DAX is compiled (104 functions). It runs on DuckDB and
 > PostgreSQL; Snowflake and BigQuery connections exist but have not been run against live accounts.
 > "OpenTabular" is a working name. The project is not affiliated with Microsoft.
 
-## Quick start
+## Start from your own files
+
+Everything below runs on a laptop with no paid service: DuckDB reads the files,
+and questions are answered without an AI model unless you connect one
+(a local model through Ollama works).
+
+```bash
+pip install "opentabular[excel] @ git+https://github.com/aihtn2708/opentabular"
+otab serve -p my-model          # a new, empty project; open http://127.0.0.1:7979/data
+```
+
+Drop files on the Data page, or from the command line:
+
+```bash
+otab add-data sales.csv products.xlsx customers.parquet -p my-model
+```
+
+```
+table      'Sales' from data/sales.csv: 720 rows, 8 columns
+table      'Products' from data/products__sheet1.csv: 9 rows, 6 columns, key Product Key
+relates    'Sales'[Product Key] -> 'Products'[Product Key]
+relates    'Sales'[Order Date] -> 'Date'[Date]
+calendar   'Date' covers the date columns
+measures   [Sales Rows], [Total Quantity], [Average Unit Price], ...
+```
+
+Each file (each sheet of a workbook) becomes a TMDL table with friendly column names.
+Keys are found from unique identifier columns, relationships from matching column names
+whose values fit, and a calendar table is generated for the date columns so time
+intelligence works. Starter measures count rows, sum quantities and average prices and
+rates. All of it is ordinary TMDL you can edit, review in git, or open in Power BI tooling.
+
+Then, in the browser:
+
+- **Data**: tables, row counts, relationships; add and change measures with a DAX editor
+  that previews the total and refuses a formula that does not compile.
+- **Explore**: ask "top 5 products by revenue in 2024", or pick measures and columns.
+  Add the view to a dashboard in one click.
+- **Dashboards**: number, line, bar and table tiles; slicers; click a bar, point or row to
+  filter the other tiles. Dashboards are YAML files in `dashboards/`, checked by
+  `otab validate`.
+
+More in [Self-service BI](docs/self-service.md).
+
+To run it for a team on your own servers (Docker Compose with HTTPS, a Linux
+service, or Kubernetes), see [SELF-HOSTING.md](SELF-HOSTING.md).
+
+## Quick start with the example
 
 ```bash
 pip install -e ".[dev]"
@@ -93,6 +141,8 @@ partition (`schemaName`.`entityName`). Column names map through `sourceColumn`.
 | Command | Purpose |
 | --- | --- |
 | `otab init [dir]` | Create a starter project: model, data, a metric test, an app, agent instructions |
+| `otab add-data <files>` | Add CSV, Excel or Parquet files as tables, with relationships, a calendar and starter measures |
+| `otab ask <question>` | Answer a question in plain language with the model's measures |
 | `otab validate [--check-sources] [--strict]` | Parse the TMDL, compile every measure, report errors and unsupported DAX. `--check-sources` also checks bound columns against the database |
 | `otab describe [--json]` | Catalogue of tables, columns, measures and relationships |
 | `otab search <words>` | Find measures and columns by name or description |
@@ -101,9 +151,10 @@ partition (`schemaName`.`entityName`). Column names map through `sourceColumn`.
 | `otab dax "EVALUATE …"` | Run a DAX query |
 | `otab sql -m … -g … -f … [--dialect]` | Print the compiled SQL |
 | `otab test` | Run the metric tests in `tests/*.yml` |
-| `otab serve` | Metrics explorer, data apps and HTTP API on http://127.0.0.1:7979/ |
+| `otab serve` | Explorer, dashboards, data page, data apps and HTTP API on http://127.0.0.1:7979/ |
 | `otab mcp` | Serve the model to AI clients over MCP (stdio) |
 | `otab agent setup` | Write `AGENTS.md` and skills that teach coding agents to model and build apps |
+| `otab user add/list/password/remove` | Manage the people who can sign in (kept in `users.yml`, out of git) |
 | `otab hash-password` | Make a password hash for a user in `opentabular.yml` |
 | `otab functions` | List supported DAX functions |
 
@@ -147,8 +198,11 @@ The server binds to localhost by default. To listen on a public address it requi
 shared password (`OTAB_PASSWORD`); see [DEPLOY.md](DEPLOY.md) for a free hosted test
 deployment.
 
-HTTP API: `GET /api/model`, `POST /api/query`, `POST /api/dax`, `GET /api/measures/<name>`,
-`GET /api/search?q=`.
+HTTP API: `GET /api/model`, `POST /api/query`, `POST /api/dax`, `POST /api/ask`,
+`GET /api/measures/<name>`, `GET /api/search?q=`, `GET /api/dashboards`,
+`POST /api/dashboards/<name>/run`, `GET /api/values?column=`. Editors also have
+`POST /api/data/upload`, `POST /api/measures` and `POST /api/dashboards/<name>`; the full
+list is at the top of `src/opentabular/server/app.py`.
 
 ## DAX queries
 
@@ -183,18 +237,18 @@ role 'Vietnam Sales'
 	tablePermission Customer = Customer[Country] = "Vietnam"
 ```
 
-Who holds which role is deployment configuration in `opentabular.yml`:
+Who holds which role is deployment configuration, managed with `otab user`:
 
-```yaml
-security:
-  users:
-    - name: alice
-      password_hash: pbkdf2_sha256$600000$...   # from `otab hash-password`
-      roles: [Vietnam Sales]
-    - name: owner
-      password_hash: pbkdf2_sha256$600000$...
-      admin: true                                # no row restriction
+```bash
+otab user add alice --role "Vietnam Sales"     # asks for a password
+otab user add owner --admin                    # no row restriction
+otab user add lan --role "Vietnam Sales" --editor   # may also change data, measures, dashboards
 ```
+
+The accounts go to `users.yml` in the project (named by `security.users_file` in
+`opentabular.yml`), which is listed in `.gitignore` so password hashes stay out of git.
+Accounts can also be written by hand under `security.users`, with hashes from
+`otab hash-password`.
 
 - A role's filter reaches fact tables through relationships, and is added beneath the DAX,
   so `ALL()`, `REMOVEFILTERS()` and `CALCULATE` cannot remove it.
@@ -205,8 +259,61 @@ security:
 - Preview a role without accounts: `otab serve --role "Vietnam Sales"`, or
   `otab query --role "Vietnam Sales" -m "Total Sales"`. Metric tests take `roles:` too.
 
-Not covered: object-level security (hiding columns or tables per role) and sign-in through an
+Roles can also hide objects, as in Power BI's object-level security:
+
+```tmdl
+role 'No Costs'
+	modelPermission: read
+
+	tablePermission Product
+
+		columnPermission 'Unit Cost'
+			metadataPermission: none
+```
+
+A hidden table or column behaves as if it did not exist for that person: queries and
+measures that use it fail, and the catalogue, search and MCP tools leave it out, together
+with the measures built on it. Calculated columns and row filters still use it, because the
+model computes them. An object is hidden only if every role the person holds hides it.
+
+Not covered: sign-in through an
 identity provider.
+
+## Calculation groups
+
+A calculation group in TMDL applies one expression to whichever measure is shown:
+
+```tmdl
+table 'Time Intelligence'
+
+	calculationGroup
+
+		calculationItem Current = SELECTEDMEASURE()
+
+		calculationItem YTD = CALCULATE(SELECTEDMEASURE(), DATESYTD('Date'[Date]))
+
+		calculationItem PY = CALCULATE(SELECTEDMEASURE(), SAMEPERIODLASTYEAR('Date'[Date]))
+
+	column Comparison
+		dataType: string
+		sourceColumn: Name
+
+	partition 'Time Intelligence' = calculationGroup
+```
+
+```
+$ otab query -p examples/sales -m "Total Sales" -g "'Time Intelligence'[Comparison]" -f "'Date'[Year] = 2024"
+Comparison  Total Sales
+----------  -----------
+Current       108,265.9
+PY            91,869.85
+YTD           108,265.9
+YoY %            0.1785
+```
+
+Grouping by the item column shows every item; a filter on it applies one item. Items are
+applied once, to the measure asked for; see [DAX coverage](docs/dax-coverage.md) for the
+details that differ from Power BI.
 
 ## Databases
 
@@ -340,16 +447,22 @@ and for the places where results can differ from Power BI.
 
 - DuckDB and PostgreSQL are tested. Snowflake and BigQuery connections, and
   `otab sql --dialect` for other databases, produce SQL that has not been executed there.
-- A measure can be evaluated row by row over a table that has a key column (a dimension).
-  Over a table without one, `SUMX(Sales, [Measure])` is rejected with an "unsupported"
-  message, never silently miscompiled.
-- Not compiled yet: calculated tables, calculation groups, bidirectional and many-to-many
-  relationships, `TOPN` as a `CALCULATE` filter, `ALLSELECTED`, `TREATAS` inside measures,
-  `CONCATENATEX`, window functions, object-level security.
+- Not compiled yet: window functions (`OFFSET`, `INDEX`, `WINDOW`), `LOOKUPVALUE`,
+  bidirectional and many-to-many relationships, calculated tables, more than one calculation
+  group in a query. The full list is in [DAX coverage](docs/dax-coverage.md). Unsupported DAX
+  is rejected with an "unsupported" message, never silently miscompiled.
 - No Power BI engine was available to compare against. Results are checked against
   hand-calculated values, hand-written SQL, and DuckDB against PostgreSQL, not against
   Power BI itself.
-- Sign-in is HTTP Basic with accounts in a file. There is no single sign-on.
+- No export to Open Semantic Interchange yet.
+- Sign-in is HTTP Basic with accounts in a file. There is no single sign-on; an
+  authenticating proxy can be added in front (see SELF-HOSTING.md).
+- One server process per project: the project is files on one disk.
+- The keyword question reader understands English and the names in your model; it does not
+  understand relative dates such as "last quarter". A connected AI model reads freer
+  phrasing. `sortByColumn` is not applied yet, so a month-name column sorts alphabetically;
+  use a `Year Month` column for time order.
+- Adding files works for DuckDB projects. For a warehouse, bind tables in `opentabular.yml`.
 
 ## Related projects
 

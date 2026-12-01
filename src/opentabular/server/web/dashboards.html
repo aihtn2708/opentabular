@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboards</title>
+<link rel="stylesheet" href="/static/base.css">
+<style>
+  main { padding:20px 24px 48px; max-width:1360px; }
+  h2 { font-size:22px; font-weight:650; margin:0; letter-spacing:-.01em; }
+  .sub { color:var(--ink-2); margin:4px 0 0; max-width:75ch; }
+  .meta { color:var(--ink-2); font-size:12.5px; }
+  a { color:var(--pick-edge); }
+  button { font:inherit; border:1px solid var(--rule); background:var(--bg); color:var(--ink);
+    border-radius:7px; padding:6px 12px; cursor:pointer; }
+  button:hover { background:var(--panel); }
+  button.primary { background:var(--pick-edge); border-color:var(--pick-edge); color:#fff; }
+  button.quiet { border-color:transparent; color:var(--ink-2); padding:4px 8px; }
+  button.danger { color:var(--danger); }
+  input, select, textarea { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--rule);
+    border-radius:7px; padding:7px 10px; width:100%; }
+  label { display:block; font-size:12.5px; color:var(--ink-2); margin:12px 0 4px; }
+  .head { display:flex; justify-content:space-between; gap:16px; align-items:flex-start; margin-bottom:16px; }
+  .actions { display:flex; gap:8px; flex-wrap:wrap; }
+  .list { list-style:none; padding:0; margin:16px 0; max-width:760px; }
+  .list li { border-top:1px solid var(--rule); padding:14px 0; }
+  .list a { font-size:16px; font-weight:600; text-decoration:none; color:var(--ink); }
+  .list a:hover { color:var(--pick-edge); }
+  /* slicers and active filters */
+  .filters { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 0 18px; }
+  .slicer { position:relative; }
+  .slicer > summary { list-style:none; cursor:pointer; border:1px solid var(--rule); border-radius:999px; padding:5px 12px; }
+  .slicer > summary::-webkit-details-marker { display:none; }
+  .slicer[data-on] > summary { background:var(--pick); border-color:var(--pick-edge); }
+  .slicer .pop { position:absolute; z-index:5; top:calc(100% + 6px); left:0; min-width:220px; max-height:320px; overflow:auto;
+    background:var(--bg); border:1px solid var(--rule); border-radius:9px; padding:8px; box-shadow:0 6px 24px rgba(0,0,0,.12); }
+  .slicer .pop label { display:flex; gap:8px; align-items:center; margin:0; padding:4px 6px; color:var(--ink); font-size:13.5px; border-radius:5px; }
+  .slicer .pop label:hover { background:var(--panel); }
+  .slicer .pop input { width:auto; }
+  .chip { display:inline-flex; align-items:center; gap:4px; background:var(--pick); border-radius:999px; padding:3px 4px 3px 12px; }
+  .chip button { border:0; background:none; color:var(--ink-2); padding:1px 7px; border-radius:999px; font-size:15px; line-height:1; }
+  /* tiles */
+  .grid { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:16px; }
+  .tile { border:1px solid var(--rule); border-radius:10px; padding:14px 16px 16px; min-width:0; background:var(--bg); }
+  .tile h3 { font-size:13px; font-weight:600; margin:0 0 8px; color:var(--ink-2); display:flex; gap:8px; align-items:baseline; }
+  .tile h3 span { flex:1; }
+  .tile .big { font-size:30px; font-weight:600; letter-spacing:-.02em; font-variant-numeric:tabular-nums; line-height:1.15; }
+  .tile .big + .meta { margin-top:2px; }
+  .tile .err { color:var(--danger); font-size:13px; }
+  .tile .tools { display:none; gap:2px; }
+  .editing .tile .tools { display:flex; }
+  .editing .tile { border-style:dashed; }
+  .w1 { grid-column:span 1; } .w2 { grid-column:span 2; } .w3 { grid-column:span 3; } .w4 { grid-column:span 4; }
+  .empty { color:var(--ink-2); max-width:56ch; margin:32px 0; }
+  .notice { border:1px solid var(--danger); color:var(--danger); border-radius:8px; padding:10px 12px; margin:12px 0; }
+  .bar-edit { background:var(--panel); border-radius:10px; padding:14px 16px; margin:0 0 18px; display:grid;
+    grid-template-columns:1fr 2fr; gap:0 16px; }
+  .bar-edit .full { grid-column:1 / -1; }
+  dialog { border:1px solid var(--rule); border-radius:12px; padding:20px 22px; width:min(560px, 94vw);
+    background:var(--bg); color:var(--ink); }
+  dialog::backdrop { background:rgba(0,0,0,.35); }
+  dialog h2 { font-size:17px; }
+  .types { display:flex; gap:6px; flex-wrap:wrap; }
+  .types label { margin:0; display:flex; gap:6px; align-items:center; border:1px solid var(--rule); border-radius:999px;
+    padding:4px 12px; color:var(--ink); cursor:pointer; }
+  .types input { width:auto; }
+  .types label:has(input:checked) { background:var(--pick); border-color:var(--pick-edge); }
+  .checks { max-height:180px; overflow:auto; border:1px solid var(--rule); border-radius:7px; padding:4px; }
+  .checks label { display:flex; gap:8px; margin:0; padding:3px 6px; color:var(--ink); font-size:13.5px; }
+  .checks input { width:auto; }
+  .row2 { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
+  .msg { margin:10px 0 0; padding:8px 12px; border-radius:8px; border:1px solid var(--danger); color:var(--danger); white-space:pre-wrap; }
+  @media (max-width: 900px) { .grid { grid-template-columns:1fr 1fr; } .w3, .w4 { grid-column:span 2; }
+    .bar-edit { grid-template-columns:1fr; } }
+  @media (max-width: 560px) { .grid { grid-template-columns:1fr; } .w1, .w2, .w3, .w4 { grid-column:span 1; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Dashboards</h1>
+  <nav><a href="/">Explore</a><a href="/dashboards" aria-current="page">Dashboards</a><a href="/data">Data</a></nav>
+</header>
+<main id="app"></main>
+<dialog id="tile-dialog" aria-labelledby="tile-dialog-title">
+  <form id="tile-form" method="dialog">
+    <h2 id="tile-dialog-title">Add a tile</h2>
+    <label for="t-title">Title</label>
+    <input id="t-title" autocomplete="off" placeholder="Revenue by month">
+    <label id="t-type-label">Show as</label>
+    <div class="types" role="radiogroup" aria-labelledby="t-type-label">
+      <label><input type="radio" name="t-type" value="number" checked> Number</label>
+      <label><input type="radio" name="t-type" value="line"> Line</label>
+      <label><input type="radio" name="t-type" value="bar"> Bars</label>
+      <label><input type="radio" name="t-type" value="table"> Table</label>
+    </div>
+    <label for="t-find">Measures</label>
+    <input id="t-find" type="search" placeholder="Find a measure" autocomplete="off">
+    <div class="checks" id="t-measures"></div>
+    <div class="row2">
+      <div><label for="t-by">Broken down by</label><select id="t-by"></select></div>
+      <div><label for="t-by2">and by (tables only)</label><select id="t-by2"></select></div>
+    </div>
+    <div class="row2">
+      <div><label for="t-order">Order</label>
+        <select id="t-order"><option value="desc">Largest first</option><option value="asc">Smallest first</option>
+          <option value="column">By the column</option></select></div>
+      <div><label for="t-limit">Show at most (rows)</label><input id="t-limit" type="number" min="1" max="5000" placeholder="All"></div>
+    </div>
+    <label for="t-width">Width</label>
+    <select id="t-width"><option value="">Automatic</option><option value="1">Quarter</option><option value="2">Half</option>
+      <option value="3">Three quarters</option><option value="4">Full</option></select>
+    <div id="t-msg" aria-live="polite"></div>
+    <div class="actions" style="margin-top:18px; justify-content:flex-end">
+      <button type="button" id="t-cancel">Cancel</button>
+      <button type="submit" class="primary" id="t-ok">Add tile</button>
+    </div>
+  </form>
+</dialog>
+<script src="/static/ui.js"></script>
+<script src="/sdk.js"></script>
+<script>
+(async function () {
+  const { $, el } = ui;
+  const app = $('app');
+  const api = (path, body) => body === undefined ? ui.get(path) : ui.post(path, body);
+
+  let model;
+  try { model = await otab.model(); }
+  catch (e) { app.replaceChildren(el('p', { class: 'notice' }, 'The model could not be loaded: ' + e.message)); return; }
+
+  // Columns by a normalised reference, so Product[Category] and 'Product'[Category] match.
+  const norm = ref => {
+    const m = /^\s*'?((?:[^'\[]|'')+?)'?\s*\[(.+)\]\s*$/.exec(ref || '');
+    return m ? (m[1].replace(/''/g, "'") + '|' + m[2]).toLowerCase() : (ref || '').toLowerCase();
+  };
+  const columns = {};
+  for (const t of model.tables) for (const c of t.columns) columns[norm(c.ref)] = { ...c, table: t.name };
+  const colName = ref => (columns[norm(ref)] || {}).name || ref.replace(/^.*\[(.+)\]$/, '$1');
+  const temporal = ref => /date|year|month|quarter|week|day/i.test(colName(ref));
+
+  function literal(ref, v) {
+    if (v === null) return 'BLANK()';
+    const type = (columns[norm(ref)] || {}).type;
+    if (typeof v === 'boolean') return v ? 'TRUE()' : 'FALSE()';
+    if (typeof v === 'number') return String(v);
+    if (type === 'dateTime' && /^\d{4}-\d{2}-\d{2}/.test(v)) {
+      const [y, m, d] = v.slice(0, 10).split('-').map(Number);
+      return `DATE(${y}, ${m}, ${d})`;
+    }
+    return '"' + String(v).replace(/"/g, '""') + '"';
+  }
+  const daxFilter = (ref, vals) => vals.length === 1 ? `${ref} = ${literal(ref, vals[0])}`
+    : `${ref} IN {${vals.map(v => literal(ref, v)).join(', ')}}`;
+  const show = v => v === null ? '(blank)' : String(v);
+
+  const slug = decodeURIComponent(location.pathname.replace(/^\/dashboards\/?/, '').replace(/\/$/, ''));
+  if (!slug && location.hash !== '#new') return listing();
+  return board(slug || null);
+
+  // ---- the list of dashboards ---------------------------------------------
+  async function listing() {
+    document.title = 'Dashboards';
+    let data;
+    try { data = await api('/api/dashboards'); }
+    catch (e) { return app.replaceChildren(el('p', { class: 'notice' }, e.message)); }
+    const items = data.dashboards.map(d => el('li', {},
+      el('a', { href: '/dashboards/' + encodeURIComponent(d.name) }, d.title),
+      d.description ? el('p', { class: 'sub' }, d.description) : null,
+      el('p', { class: 'meta' }, `${d.tiles} tile${d.tiles === 1 ? '' : 's'}, saved as dashboards/${d.name}.yml`)));
+    app.replaceChildren(
+      el('div', { class: 'head' }, el('div', {}, el('h2', {}, 'Dashboards'),
+        el('p', { class: 'sub' }, 'Every tile names measures from the model, so the numbers match the explorer, the API and the AI assistants.')),
+        model.can_edit ? el('div', { class: 'actions' }, el('button', { class: 'primary', type: 'button',
+          onclick: () => { location.href = '/dashboards#new'; } }, 'New dashboard')) : null),
+      ...data.errors.map(e => el('p', { class: 'notice' }, e)),
+      items.length ? el('ul', { class: 'list' }, items)
+        : el('p', { class: 'empty' }, model.can_edit
+          ? 'No dashboards yet. Start one here, or pick measures in the explorer and add them to a dashboard.'
+          : 'No dashboards yet. Ask the owner of this model to make one.'));
+  }
+
+  // ---- one dashboard ----------------------------------------------------------
+  async function board(name) {
+    let saved = { title: 'New dashboard', description: '', filters: [], tiles: [] };
+    if (name) {
+      try { saved = await api('/api/dashboards/' + encodeURIComponent(name)); }
+      catch (e) { return app.replaceChildren(el('p', { class: 'notice' }, e.message), el('a', { href: '/dashboards' }, 'All dashboards')); }
+    }
+    let draft = JSON.parse(JSON.stringify(saved));
+    draft.filters ||= []; draft.tiles ||= [];
+    let editing = !name;
+    let sel = {};
+    try { sel = JSON.parse(decodeURIComponent((location.hash.match(/sel=([^&]*)/) || [])[1] || '%7B%7D')); } catch { sel = {}; }
+    const slicerValues = {};
+    let openRef = null;
+    document.addEventListener('click', e => {
+      if (!e.target.closest('.slicer')) document.querySelectorAll('.slicer[open]').forEach(d => d.removeAttribute('open'));
+    });
+    let note = '';
+
+    const setHash = () => {
+      const has = Object.keys(sel).length;
+      history.replaceState(null, '', location.pathname + (has ? '#sel=' + encodeURIComponent(JSON.stringify(sel)) : ''));
+    };
+    const filtersNow = (except = []) => Object.entries(sel)
+      .filter(([ref, v]) => v.length && !except.some(e => norm(e) === norm(ref)))
+      .map(([ref, v]) => daxFilter(ref, v));
+    function toggle(ref, value) {
+      const key = Object.keys(sel).find(k => norm(k) === norm(ref)) || ref;
+      const list = sel[key] || [];
+      const i = list.indexOf(value);
+      i < 0 ? list.push(value) : list.splice(i, 1);
+      list.length ? (sel[key] = list) : delete sel[key];
+      setHash();
+      draw();
+    }
+    const selectedFor = ref => sel[Object.keys(sel).find(k => norm(k) === norm(ref))] || [];
+
+    async function slicer(ref) {
+      if (!slicerValues[ref]) {
+        try { slicerValues[ref] = (await api('/api/values?column=' + encodeURIComponent(ref))).values; }
+        catch (e) { slicerValues[ref] = { error: e.message }; }
+      }
+      const vals = slicerValues[ref], chosen = selectedFor(ref);
+      const label = chosen.length === 0 ? 'All' : chosen.length === 1 ? show(chosen[0]) : `${chosen.length} selected`;
+      const box = el('details', { class: 'slicer', 'data-on': chosen.length > 0, open: openRef === ref },
+        el('summary', {}, `${colName(ref)}: ${label}`));
+      const pop = el('div', { class: 'pop' });
+      if (vals.error) pop.append(el('p', { class: 'err' }, vals.error));
+      else for (const v of vals) {
+        pop.append(el('label', {}, el('input', { type: 'checkbox', checked: chosen.includes(v),
+          onchange: () => toggle(ref, v) }), show(v)));
+      }
+      box.append(pop);
+      box.addEventListener('toggle', () => { if (box.open) openRef = ref; else if (openRef === ref) openRef = null; });
+      return box;
+    }
+
+    async function draw() {
+      document.title = draft.title;
+      const parts = [];
+      // heading
+      if (editing) {
+        parts.push(el('div', { class: 'head' }, el('div', {}, el('h2', {}, name ? 'Editing dashboard' : 'New dashboard'),
+          el('p', { class: 'sub' }, 'Add tiles from the model\'s measures. Nothing is kept until you save.')),
+          el('div', { class: 'actions' },
+            el('button', { type: 'button', onclick: () => openTile(null) }, 'Add tile'),
+            name ? el('button', { type: 'button', class: 'danger', onclick: remove }, 'Delete') : null,
+            el('button', { type: 'button', onclick: cancel }, 'Cancel'),
+            el('button', { type: 'button', class: 'primary', onclick: save }, 'Save'))));
+        const used = new Set(draft.filters.map(norm));
+        const slicerPick = el('select', { id: 'd-slicer', onchange: e => {
+          if (e.target.value) { draft.filters.push(e.target.value); draw(); } } },
+          el('option', { value: '' }, 'Add a slicer…'),
+          ...model.tables.flatMap(t => t.columns.filter(c => !used.has(norm(c.ref)))
+            .map(c => el('option', { value: c.ref }, `${t.name}: ${c.name}`))));
+        parts.push(el('div', { class: 'bar-edit' },
+          el('div', {}, el('label', { for: 'd-title' }, 'Title'),
+            el('input', { id: 'd-title', value: draft.title, oninput: e => { draft.title = e.target.value; } })),
+          el('div', {}, el('label', { for: 'd-desc' }, 'Description'),
+            el('input', { id: 'd-desc', value: draft.description || '', oninput: e => { draft.description = e.target.value; } })),
+          el('div', { class: 'full' }, el('label', { for: 'd-slicer' }, 'Slicers people can filter by'),
+            el('div', { class: 'filters', style: 'margin:0' },
+              ...draft.filters.map((f, i) => el('span', { class: 'chip' }, colName(f),
+                el('button', { type: 'button', 'aria-label': `Remove the ${colName(f)} slicer`,
+                  onclick: () => { draft.filters.splice(i, 1); draw(); } }, '×'))),
+              el('span', { style: 'min-width:220px' }, slicerPick)))));
+      } else {
+        parts.push(el('div', { class: 'head' }, el('div', {}, el('h2', {}, draft.title),
+          draft.description ? el('p', { class: 'sub' }, draft.description) : null),
+          el('div', { class: 'actions' }, el('a', { href: '/dashboards', class: 'meta' }, 'All dashboards'),
+            model.can_edit ? el('button', { type: 'button', onclick: () => { editing = true; draw(); } }, 'Edit') : null)));
+      }
+      if (note) parts.push(el('p', { class: 'notice' }, note));
+      // slicers and active filters
+      const bar = el('div', { class: 'filters', 'aria-label': 'Filters' });
+      for (const ref of draft.filters) bar.append(await slicer(ref));
+      const inSlicers = new Set(draft.filters.map(norm));
+      for (const [ref, vals] of Object.entries(sel)) {
+        if (inSlicers.has(norm(ref))) continue;
+        bar.append(el('span', { class: 'chip' }, `${colName(ref)}: ${vals.map(show).join(', ')}`,
+          el('button', { type: 'button', 'aria-label': `Clear the ${colName(ref)} filter`,
+            onclick: () => { delete sel[ref]; setHash(); draw(); } }, '×')));
+      }
+      if (Object.keys(sel).length) bar.append(el('button', { type: 'button', class: 'quiet',
+        onclick: () => { sel = {}; setHash(); draw(); } }, 'Clear filters'));
+      if (bar.children.length) parts.push(bar);
+      // tiles
+      const grid = el('div', { class: 'grid' + (editing ? ' editing' : '') });
+      if (!draft.tiles.length) {
+        parts.push(el('p', { class: 'empty' }, editing ? 'No tiles yet. Choose Add tile to put a number or a chart here.'
+          : 'This dashboard has no tiles yet.'));
+      }
+      const boxes = draft.tiles.map((t, i) => {
+        const width = t.width || (t.type === 'number' ? 1 : 2);
+        const body = el('div', {}, el('p', { class: 'meta' }, 'Loading…'));
+        const tools = el('span', { class: 'tools' },
+          el('button', { type: 'button', class: 'quiet', 'aria-label': 'Move earlier', disabled: i === 0,
+            onclick: () => { draft.tiles.splice(i - 1, 0, draft.tiles.splice(i, 1)[0]); draw(); } }, '↑'),
+          el('button', { type: 'button', class: 'quiet', 'aria-label': 'Move later', disabled: i === draft.tiles.length - 1,
+            onclick: () => { draft.tiles.splice(i + 1, 0, draft.tiles.splice(i, 1)[0]); draw(); } }, '↓'),
+          el('button', { type: 'button', class: 'quiet', onclick: () => openTile(i) }, 'Edit'),
+          el('button', { type: 'button', class: 'quiet danger', onclick: () => { draft.tiles.splice(i, 1); draw(); } }, 'Remove'));
+        const title = t.title || [t.measures.join(', '), t.group_by && t.group_by.length ? 'by ' + t.group_by.map(colName).join(', ') : ''].join(' ');
+        grid.append(el('section', { class: `tile w${width}`, 'aria-label': title },
+          el('h3', {}, el('span', {}, title), tools),
+          t.filters && t.filters.length ? el('p', { class: 'meta', style: 'margin:-4px 0 8px' }, 'Only ' + t.filters.join(' and ')) : null,
+          body));
+        return body;
+      });
+      parts.push(grid);
+      app.replaceChildren(...parts);
+      // Slicers filter every tile; a click on a tile filters the others and marks the clicked value.
+      const own = t => (t.type === 'number' ? [] : t.group_by || []).filter(g => !inSlicers.has(norm(g)));
+      draft.tiles.forEach((t, i) => fill(boxes[i], t, filtersNow(own(t))));
+    }
+
+    async function fill(box, t, filters) {
+      let r;
+      try {
+        r = await otab.query({ measures: t.measures, groupBy: t.group_by || [], filters: [...(t.filters || []), ...filters],
+          orderBy: t.order_by || [], limit: t.limit || undefined });
+      } catch (e) { return box.replaceChildren(el('p', { class: 'err' }, e.message)); }
+      const dim = (t.group_by || [])[0];
+      const pick = dim ? { onSelect: v => toggle(dim, v), selected: selectedFor(dim) } : {};
+      if (t.type === 'number') {
+        const cols = r.columns.filter(c => c.kind === 'measure');
+        box.replaceChildren(...cols.map((c, k) => el('div', {},
+          el('div', { class: 'big' }, otab.format(r.rows[0] ? r.rows[0][r.columns.indexOf(c)] : null, c.format)),
+          cols.length > 1 || t.title ? el('div', { class: 'meta' }, c.name) : null)));
+      } else if (t.type === 'line') otab.line(box, r, pick);
+      else if (t.type === 'bar') otab.bars(box, r, { ...pick, max: t.limit || 25 });
+      else otab.table(box, r, pick);
+    }
+
+    async function save() {
+      const title = (draft.title || '').trim();
+      if (!title) { note = 'Give the dashboard a title.'; return draw(); }
+      const target = name || title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'dashboard';
+      const spec = { title, description: (draft.description || '').trim() || undefined, filters: draft.filters, tiles: draft.tiles };
+      try {
+        await api('/api/dashboards/' + encodeURIComponent(target), { dashboard: spec, original: name });
+        note = '';
+        if (!name) { location.href = '/dashboards/' + encodeURIComponent(target); return; }
+        saved = JSON.parse(JSON.stringify(spec)); editing = false; draw();
+      } catch (e) { note = e.message; draw(); }
+    }
+    function cancel() {
+      if (!name) { location.href = '/dashboards'; return; }
+      draft = JSON.parse(JSON.stringify(saved)); draft.filters ||= []; draft.tiles ||= [];
+      editing = false; note = ''; draw();
+    }
+    async function remove() {
+      if (!name) return;
+      try { await api('/api/dashboards/' + encodeURIComponent(name) + '/delete', {}); location.href = '/dashboards'; }
+      catch (e) { note = e.message; draw(); }
+    }
+
+    // ---- the tile form ------------------------------------------------------
+    const dialog = $('tile-dialog');
+    let editingTile = null;
+    function measureList() {
+      const words = $('t-find').value.toLowerCase().split(/\s+/).filter(Boolean);
+      const checked = new Set([...document.querySelectorAll('#t-measures input:checked')].map(i => i.value));
+      $('t-measures').replaceChildren(...model.measures
+        .filter(m => checked.has(m.name) || words.every(w => (m.name + ' ' + (m.description || '')).toLowerCase().includes(w)))
+        .map(m => el('label', { title: m.description || '' }, el('input', { type: 'checkbox', value: m.name, checked: checked.has(m.name) }), m.name)));
+    }
+    const columnOptions = () => [el('option', { value: '' }, 'Nothing')].concat(model.tables.flatMap(t =>
+      t.columns.map(c => el('option', { value: c.ref }, `${t.name}: ${c.name}`))));
+    function openTile(i) {
+      editingTile = i;
+      const t = i === null ? { type: 'number', measures: [] } : draft.tiles[i];
+      $('tile-dialog-title').textContent = i === null ? 'Add a tile' : 'Change tile';
+      $('t-ok').textContent = i === null ? 'Add tile' : 'Apply';
+      $('t-title').value = t.title || '';
+      document.querySelector(`input[name=t-type][value=${t.type}]`).checked = true;
+      $('t-find').value = '';
+      $('t-measures').replaceChildren(...t.measures.map(m => el('label', {}, el('input', { type: 'checkbox', value: m, checked: true }), m)));
+      measureList();
+      $('t-by').replaceChildren(...columnOptions()); $('t-by2').replaceChildren(...columnOptions());
+      const refOf = ref => { const c = columns[norm(ref)]; return c ? c.ref : ref; };
+      $('t-by').value = t.group_by && t.group_by[0] ? refOf(t.group_by[0]) : '';
+      $('t-by2').value = t.group_by && t.group_by[1] ? refOf(t.group_by[1]) : '';
+      const ord = (t.order_by || [])[0] || '';
+      $('t-order').value = !ord ? 'desc' : / desc$/i.test(ord) ? 'desc' : t.measures.includes(ord.replace(/ asc$/i, '')) ? 'asc' : 'column';
+      $('t-limit').value = t.limit || '';
+      $('t-width').value = t.width || '';
+      $('t-msg').replaceChildren();
+      dialog.showModal();
+    }
+    $('t-find').addEventListener('input', measureList);
+    $('t-cancel').addEventListener('click', () => dialog.close());
+    $('tile-form').addEventListener('submit', ev => {
+      ev.preventDefault();
+      const type = document.querySelector('input[name=t-type]:checked').value;
+      const measures = [...document.querySelectorAll('#t-measures input:checked')].map(i => i.value);
+      const by = [$('t-by').value, type === 'table' ? $('t-by2').value : ''].filter(Boolean);
+      const problem = !measures.length && type !== 'table' ? 'Pick at least one measure.'
+        : (type === 'line' || type === 'bar') && by.length !== 1 ? 'A chart needs one column to break the measure down by.'
+        : type === 'number' && by.length ? 'A number shows a total: set Broken down by to Nothing, or show it as a table.'
+        : !measures.length && !by.length ? 'Pick measures or a column.' : '';
+      if (problem) return $('t-msg').replaceChildren(el('p', { class: 'msg' }, problem));
+      const tile = { type, measures };
+      const title = $('t-title').value.trim();
+      if (title) tile.title = title;
+      if (by.length) tile.group_by = by;
+      const order = $('t-order').value;
+      if (by.length && measures.length) tile.order_by = order === 'column' ? [by[0]] : [`${measures[0]} ${order}`];
+      else if (by.length) tile.order_by = [by[0]];
+      if (type === 'line') tile.order_by = [by[0]];
+      const limit = parseInt($('t-limit').value, 10);
+      if (limit > 0) tile.limit = Math.min(limit, 5000);
+      const width = parseInt($('t-width').value, 10);
+      if (width) tile.width = width;
+      if (editingTile === null) draft.tiles.push(tile);
+      else draft.tiles[editingTile] = { ...draft.tiles[editingTile], ...tile,
+        title: tile.title, group_by: tile.group_by, order_by: tile.order_by, limit: tile.limit, width: tile.width };
+      for (const t of draft.tiles) for (const k of Object.keys(t)) if (t[k] === undefined) delete t[k];
+      dialog.close();
+      draw();
+    });
+
+    draw();
+  }
+})();
+</script>
+</body>
+</html>
