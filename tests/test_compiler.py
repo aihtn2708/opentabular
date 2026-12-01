@@ -332,6 +332,104 @@ def test_datesbetween_replaces_the_date_filter(tiny):
     assert one(tiny, "X = CALCULATE([Total], DATESBETWEEN('Date'[Date], DATE(2024, 2, 1), BLANK()))") == 750
 
 
+# -- filters computed from measures -----------------------------------------
+# Revenue by product and year: 2023 A 300, B 300, C 50; 2024 A 300, B 600, C 100, no product 50.
+
+def test_filter_over_values_with_a_measure_condition(tiny):
+    dax = "X = CALCULATE([Total], FILTER(VALUES(Product[Name]), [Total] > 500))"
+    assert one(tiny, dax) == 1500                                       # A 600 + B 900
+    assert run(tiny, [dax], ["'Date'[Year]"]) == [(2024, 600)]          # only B passes, in 2024
+    assert run(tiny, [dax], ["Product[Category]"]) == [("Bikes", 1500)]
+    assert run(tiny, [dax], ["Product[Name]"]) == [("A", 600), ("B", 900)]
+
+
+def test_filter_over_all_values_replaces_the_grouping(tiny):
+    bikes_parts = ['Product[Category] IN {"Bikes", "Parts"}']
+    dax = "X = CALCULATE([Total], FILTER(ALL(Product[Name]), [Total] > 500))"
+    assert run(tiny, [dax], ["Product[Name]"], bikes_parts) == [
+        ("A", 1500), ("B", 1500), ("C", 1500), ("D", 1500)]
+    kept = "X = CALCULATE([Total], KEEPFILTERS(FILTER(ALL(Product[Name]), [Total] > 500)))"
+    assert run(tiny, [kept], ["Product[Name]"]) == [("A", 600), ("B", 900)]
+
+
+def test_topn_as_a_filter(tiny):
+    dax = "X = CALCULATE([Total], TOPN(2, VALUES(Product[Name]), [Total]))"
+    assert one(tiny, dax) == 1500
+    # 2023: A and B tie at 300, so both are kept.
+    assert run(tiny, [dax], ["'Date'[Year]"]) == [(2023, 600), (2024, 900)]
+    best = "X = CALCULATE([Total], TOPN(1, ALL(Product[Name]), [Total]))"
+    rows = run(tiny, [best], ["Product[Name]"], ['Product[Category] IN {"Bikes", "Parts"}'])
+    assert rows == [("A", 900), ("B", 900), ("C", 900), ("D", 900)]
+
+
+def test_filter_over_table_rows_with_a_measure(tiny):
+    dax = "X = CALCULATE([Total], FILTER(Product, [Total] > 500))"
+    assert one(tiny, dax) == 1500
+    assert run(tiny, [dax], ["Product[Color]"]) == [("Blue", 900), ("Red", 600)]
+    # Sales has no key: a row is identified by all of its columns.
+    assert one(tiny, "X = CALCULATE([Qty], FILTER(Sales, [Total] >= 300))") == 6
+
+
+def test_treatas_links_an_unrelated_table(tiny):
+    dax = "X = CALCULATE([Total], TREATAS(VALUES(Target[Channel]), Sales[Channel]))"
+    rows = run(tiny, ["Goal", dax], ["Target[Channel]"])
+    assert rows == [("Online", 1000, 1200), ("Phone", 200, None), ("Store", 400, 500)]
+    assert one(tiny, dax) == 1700
+    # Without TREATAS the goal table does not filter sales at all.
+    assert run(tiny, ["Total"], ["Target[Channel]"]) == [("Online", 1700), ("Phone", 1700), ("Store", 1700)]
+    assert one(tiny, 'X = CALCULATE([Total], TREATAS({"Store"}, Sales[Channel]))') == 500
+
+
+def test_measure_filters_combine_with_time_intelligence_and_iterators(tiny):
+    dax = "X = CALCULATE([LY], FILTER(VALUES(Product[Name]), [Total] > 500))"
+    assert run(tiny, [dax], ["'Date'[Year]"]) == [(2024, 300)]          # B, measured in 2023
+    per_year = "X = SUMX(VALUES('Date'[Year]), CALCULATE([Total], FILTER(VALUES(Product[Name]), [Total] > 250)))"
+    assert one(tiny, per_year) == 1500                                  # 2023 A+B 600, 2024 A+B 900
+
+
+# -- variables that hold aggregated values ----------------------------------
+
+def test_aggregated_variables_inside_iterators_and_filters(tiny):
+    share = "X = VAR t = [Total] RETURN MAXX(VALUES(Product[Category]), DIVIDE([Total], t))"
+    assert one(tiny, share) == pytest.approx(1500 / 1700)
+    assert run(tiny, [share], ["'Date'[Year]"]) == [
+        (2023, pytest.approx(600 / 650)), (2024, pytest.approx(900 / 1050))]
+    above = "X = VAR t = [Total] / 4 RETURN CALCULATE([Total], FILTER(VALUES(Product[Name]), [Total] > t))"
+    assert one(tiny, above) == 1500                                     # t = 425
+    assert run(tiny, [above], ["'Date'[Year]"]) == [(2023, 600), (2024, 900)]
+    big = "X = VAR avg = [Avg Qty] RETURN COUNTROWS(FILTER(Sales, Sales[Qty] > avg))"
+    assert one(tiny, big) == 2                                          # average 3.125: lines of 5 and 10
+    assert run(tiny, [big], ["'Date'[Year]"]) == [(2023, 1), (2024, 1)]
+
+
+# -- rows of a table without a key ------------------------------------------
+
+def test_iterating_a_fact_table_with_a_measure(tiny):
+    assert one(tiny, "X = SUMX(Sales, [Total])") == 1700
+    assert one(tiny, "X = MAXX(Sales, [Total])") == 600
+    assert one(tiny, "X = AVERAGEX(Sales, [Qty])") == pytest.approx(25 / 8)
+    assert run(tiny, ["X = MAXX(Sales, [Total])"], ["'Date'[Year]"]) == [(2023, 300), (2024, 600)]
+
+
+def test_identical_rows_are_counted_as_dax_counts_them(tmp_path):
+    from opentabular import Project
+
+    (tmp_path / "definition").mkdir()
+    (tmp_path / "definition" / "m.tmdl").write_text(
+        "table T\n\tmeasure Amount = SUM(T[x])\n"
+        "\tcolumn k\n\t\tdataType: string\n\t\tsourceColumn: k\n"
+        "\tcolumn x\n\t\tdataType: int64\n\t\tsourceColumn: x\n"
+    )
+    (tmp_path / "t.csv").write_text("k,x\na,1\na,1\nb,5\n")       # two identical rows
+    (tmp_path / "opentabular.yml").write_text("sources:\n  T: t.csv\n")
+    p = Project.load(tmp_path)
+    # Context transition on an "a" row filters both identical rows: 2 per row, twice.
+    assert p.run(Query(["X = SUMX(T, [Amount])"]), True).rows == [(9,)]
+    assert p.run(Query(["X = AVERAGEX(T, [Amount])"]), True).rows == [(pytest.approx(3),)]
+    assert p.run(Query(["X = COUNTX(T, [Amount])"]), True).rows == [(3,)]
+    assert p.run(Query(["X = MINX(T, [Amount])"]), True).rows == [(2,)]
+
+
 # -- query shape ------------------------------------------------------------
 
 def test_order_and_limit(tiny):
@@ -367,13 +465,11 @@ def test_invalid_queries(tiny, measures, group_by, filters, message):
 
 
 @pytest.mark.parametrize("dax", [
-    "X = SUMX(Sales, [Total])",                               # row-by-row context transition
     "X = SUMX(VALUES(Product[Category]), SUMX(VALUES(Product[Color]), [Total]))",
     "X = CALCULATE(AVERAGEX(VALUES('Date'[MonthNo]), [Total]), SAMEPERIODLASTYEAR('Date'[Date]))",
-    "X = VAR t = [Total] RETURN SUMX(VALUES(Product[Category]), [Total] / t)",
+    "X = CALCULATE([Total], FILTER(VALUES('Date'[MonthNo]), [Total] > 100), SAMEPERIODLASTYEAR('Date'[Date]))",
     "X = CONCATENATEX(VALUES(Product[Name]), Product[Name])",
-    "X = CALCULATE([Total], TOPN(2, VALUES(Product[Name]), [Total]))",   # TOPN as a filter
-    "X = CALCULATE([Total], ALLSELECTED(Product))",
+    "X = RANKX(Sales, [Total])",                              # ranking rows of a table without a key
     "X = CALCULATE([YTD], DATESYTD('Date'[Date]))",           # to-date inside to-date
 ])
 def test_unsupported_dax_is_reported_not_miscompiled(tiny, dax):

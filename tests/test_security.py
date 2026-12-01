@@ -48,6 +48,12 @@ def test_dax_cannot_remove_a_security_filter(tiny):
     assert ranks == [("A", 1), ("C", 2)]
 
 
+def test_measure_filters_respect_security(tiny):
+    dax = "X = CALCULATE([Total], FILTER(ALL(Product[Name]), [Total] > 100))"
+    assert run(tiny, [dax], roles=["Red Only"]) == [(750,)]            # A 600 and C 150 are visible
+    assert run(tiny, ["X = CALCULATE([Total], TOPN(1, ALL(Product[Name]), [Total]))"], roles=["Red Only"]) == [(600,)]
+
+
 def test_roles_combine_as_a_union_per_table(tiny):
     # Red or Bikes: A, B and C.
     assert run(tiny, ["Total"], roles=["Red Only", "Bikes Only"]) == [(1650,)]

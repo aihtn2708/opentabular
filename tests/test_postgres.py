@@ -112,6 +112,17 @@ def test_filters_ad_hoc_measures_and_security_match(tiny, pg_tiny):
         Query(["X = SELECTEDVALUE(Product[Category], \"many\")", "H = HASONEVALUE(Product[Color])"], ["Product[Name]"]),
         Query(["X = DIVIDE([Total], [Qty])", "Y = [Total] / [Qty]", "Z = ROUND([Total] / 7, 2)"], ["Product[Category]"]),
         Query([], ["Product[Category]", "Product[Color]"]),
+        Query(["X = CALCULATE([Total], FILTER(VALUES(Product[Name]), [Total] > 500))"], ["'Date'[Year]"]),
+        Query(["X = CALCULATE([Total], TOPN(2, VALUES(Product[Name]), [Total]))"], ["'Date'[Year]"]),
+        Query(["X = CALCULATE([Total], FILTER(ALL(Product[Name]), [Total] > 500))"], ["Product[Name]"],
+              ['Product[Category] IN {"Bikes", "Parts"}']),
+        Query(["X = CALCULATE([Qty], FILTER(Sales, [Total] >= 300))"]),
+        Query(["Goal", "X = CALCULATE([Total], TREATAS(VALUES(Target[Channel]), Sales[Channel]))"], ["Target[Channel]"]),
+        Query(["X = CALCULATE([LY], FILTER(VALUES(Product[Name]), [Total] > 500))"], ["'Date'[Year]"]),
+        Query(["X = VAR t = [Total] RETURN MAXX(VALUES(Product[Category]), DIVIDE([Total], t))"], ["'Date'[Year]"]),
+        Query(["X = VAR avg = [Avg Qty] RETURN COUNTROWS(FILTER(Sales, Sales[Qty] > avg))"], ["'Date'[Year]"]),
+        Query(["X = SUMX(Sales, [Total])", "Y = AVERAGEX(Sales, [Qty])"], ["Product[Category]"]),
+        Query(["X = SUMX(VALUES('Date'[Year]), CALCULATE([Total], FILTER(VALUES(Product[Name]), [Total] > 250)))"]),
     ]
     for q in cases:
         assert_same(tiny, pg_tiny, q)

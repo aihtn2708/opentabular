@@ -44,6 +44,7 @@ table Sales
 \tmeasure Shipped = CALCULATE([Total], USERELATIONSHIP(Sales[ShipDate], 'Date'[Date]))
 \tmeasure Rank = RANKX(ALL(Product[Name]), [Total])
 \tmeasure 'Amount Sum' = SUM(Sales[Amount])
+\tmeasure Goal = SUM(Target[Goal])
 
 \tcolumn SaleDate
 \t\tdataType: dateTime
@@ -97,6 +98,16 @@ table Date
 \tcolumn MonthNo
 \t\tdataType: int64
 \t\tsourceColumn: m
+
+/// Sales goals per channel. Not related to any table (for TREATAS).
+table Target
+
+\tcolumn Channel
+\t\tdataType: string
+\t\tsourceColumn: channel
+\tcolumn Goal
+\t\tdataType: double
+\t\tsourceColumn: goal
 
 relationship r1
 \tfromColumn: Sales.ProductKey
@@ -159,6 +170,7 @@ def tiny(tmp_path_factory) -> Project:
     (root / "definition" / "model.tmdl").write_text(TINY_TMDL)
     (root / "sales.csv").write_text(SALES_CSV)
     (root / "product.csv").write_text(PRODUCT_CSV)
+    (root / "target.csv").write_text("channel,goal\nOnline,1000\nPhone,200\nStore,400\n")
     import datetime as dt
 
     lines = ["d,y,m"]
@@ -169,7 +181,7 @@ def tiny(tmp_path_factory) -> Project:
     (root / "date.csv").write_text("\n".join(lines) + "\n")
     (root / "opentabular.yml").write_text(
         "model: definition\n"
-        "sources:\n  Sales: sales.csv\n  Product: product.csv\n  Date: date.csv\n"
+        "sources:\n  Sales: sales.csv\n  Product: product.csv\n  Date: date.csv\n  Target: target.csv\n"
     )
     return Project.load(root)
 

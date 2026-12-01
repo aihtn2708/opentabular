@@ -163,6 +163,8 @@ class NestedLeaf:
     keys: tuple[int, ...]  # outer group-by indexes of the first len(keys) columns
     top: int | None = None  # TOPN: keep the best `top` rows per outer key, by column o
     top_asc: bool = False
+    weighted: bool = False  # each inner row stands for w identical rows (column w)
+    params: tuple = ()  # CONCATENATEX: (separator SQL, order by o?, descending?)
 
 
 @dataclass(frozen=True)
@@ -181,12 +183,21 @@ class Leaf:
     expr: A.Node | None
     row_filters: tuple[A.Node, ...]
     ctx: Ctx
+    params: tuple = ()  # extra settings of the aggregate (CONCATENATEX: separator)
+    # Group-by indexes whose value comes from a set filter rather than from
+    # the row (the set was computed per value of that column, see InSet).
+    via: tuple[int, ...] = ()
 
 
 @dataclass
 class _Var:
     sql: str
     ast: A.Node | None  # set when the variable is a constant expression
+    # Where an aggregated variable was defined, so that an inner query can
+    # evaluate it again for each of its cells.
+    node: A.Node | None = None
+    ctx: "Ctx | None" = None
+    env: "dict[str, _Var] | None" = None
 
 
 _SIMPLE_AGG = {
@@ -258,6 +269,7 @@ class QueryCompiler:
         self.allow_adhoc = allow_adhoc_measures
         self._parsed: dict[str, A.Node] = {}
         self.row_cols: frozenset[int] = frozenset()  # set only in nested compilers
+        self._seq = [0]  # query block counter, shared with nested compilers so names never clash
         self.user = user
         self.defined: dict[str, Measure] = {}  # measures defined by the query itself
         self._calc: dict[ColKey, A.Node] = {}
@@ -274,10 +286,17 @@ class QueryCompiler:
     def _child(self) -> "QueryCompiler":
         """A compiler for an inner query, sharing this one's configuration."""
         sub = QueryCompiler(self.model, self.relation_for, self.d, self.allow_adhoc)
-        sub._parsed, sub._calc = self._parsed, self._calc
+        sub._parsed, sub._calc, sub._seq = self._parsed, self._calc, self._seq
         sub.security, sub.user, sub.defined = self.security, self.user, self.defined
         sub.leaves = {}
         return sub
+
+    def _register(self, leaf: "Leaf | NestedLeaf | TableLeaf") -> str:
+        """Name a query block (a CTE), reusing the name of an identical one."""
+        if leaf not in self.leaves:
+            self.leaves[leaf] = f"l{self._seq[0]}"
+            self._seq[0] += 1
+        return self.leaves[leaf]
 
     def _find_measure(self, name: str) -> Measure | None:
         return self.defined.get(_k(name)) or self.model.find_measure(name)
@@ -290,7 +309,8 @@ class QueryCompiler:
 
     # -- public ----------------------------------------------------------
     def compile(self, query: Query) -> CompiledQuery:
-        self.leaves: dict[Leaf | NestedLeaf | TableLeaf, int] = {}
+        self.leaves: dict[Leaf | NestedLeaf | TableLeaf, str] = {}
+        self._seq[0] = 0
         self.row_cols = frozenset()
         self.group_cols: list[Column] = [self._parse_group_col(g) for g in query.group_by]
         if len({(_k(c.table), _k(c.name)) for c in self.group_cols}) != len(self.group_cols):
@@ -308,9 +328,13 @@ class QueryCompiler:
 
         base = Ctx(group=tuple(range(len(self.group_cols))), filters=self.query_filters)
         parsed = tuple(A.Call("KEEPFILTERS", (f,)) for f in query.filters if isinstance(f, A.Node))
-        if parsed:  # filters of a DAX query restrict the result; they never replace a grouping
-            base = self._apply_filters(base, parsed, {})
-            self.query_filters = base.filters
+        if parsed:
+            # Filters of a DAX query are evaluated outside the grouping, then
+            # restrict the result; they never replace a grouping.
+            fctx = self._apply_filters(Ctx(filters=self.query_filters), parsed, {})
+            base = replace(base, filters=fctx.filters, time_col=fctx.time_col, time_ops=fctx.time_ops,
+                           userel=fctx.userel)
+            self.query_filters = fctx.filters
         measures: list[tuple[str, str, Measure | None]] = []  # (name, sql, model measure)
         for spec in query.measures:
             name, node, m = self._resolve_measure_spec(spec)
@@ -517,7 +541,7 @@ class QueryCompiler:
             for name, expr in node.vars:
                 sql = self._scalar(expr, ctx, env2, stack)
                 const = self._inline_consts(expr, env2) if self._const_with(expr, env2) else None
-                env2[_k(name)] = _Var(sql, const)
+                env2[_k(name)] = _Var(sql, const, expr, ctx, dict(env2))
             return self._scalar(node.body, ctx, env2, stack)
         if isinstance(node, A.Call):
             name = node.name
@@ -525,7 +549,7 @@ class QueryCompiler:
                 return self._simple_agg(name, node, ctx)
             if name in _ITER_AGG:
                 self._arity(node, 2)
-                plan = self._iter_plan(node.args[0], ctx, node.args[1])
+                plan = self._iter_plan(node.args[0], ctx, node.args[1], env)
                 if plan is not None:
                     return self._nested(_ITER_AGG[name], plan, env, stack)
                 base, row_filters, ctx2 = self._table_arg(node.args[0], ctx, env)
@@ -537,7 +561,7 @@ class QueryCompiler:
                 if isinstance(arg, A.Call) and arg.name in ("VALUES", "DISTINCT") and len(arg.args) == 1 \
                         and isinstance(arg.args[0], A.ColumnRef):
                     return self._simple_agg("DISTINCTCOUNT", A.Call("DISTINCTCOUNT", arg.args), ctx)
-                plan = self._iter_plan(arg, ctx, A.Num("1"))
+                plan = self._iter_plan(arg, ctx, A.Num("1"), env)
                 if plan is not None:
                     return self._nested("SUM", plan, env, stack)
                 base, row_filters, ctx2 = self._table_arg(arg, ctx, env)
@@ -545,13 +569,13 @@ class QueryCompiler:
             if name == "CALCULATE":
                 if not node.args:
                     raise CompileError("CALCULATE needs an expression")
-                new_ctx = self._apply_filters(self._transition(ctx), node.args[1:], env)
+                new_ctx = self._apply_filters(self._transition(ctx), node.args[1:], env, stack)
                 return self._scalar(node.args[0], new_ctx, env, stack)
             if name in ("TOTALYTD", "TOTALQTD", "TOTALMTD"):
                 if len(node.args) not in (2, 3):
                     raise CompileError(f"{name} takes 2 or 3 arguments")
                 dates = A.Call("DATES" + name[5:], (node.args[1],))
-                new_ctx = self._apply_filters(self._transition(ctx), (dates,) + tuple(node.args[2:]), env)
+                new_ctx = self._apply_filters(self._transition(ctx), (dates,) + tuple(node.args[2:]), env, stack)
                 return self._scalar(node.args[0], new_ctx, env, stack)
             if name == "RELATED":
                 if ctx.rowctx and len(node.args) == 1:
@@ -720,10 +744,14 @@ class QueryCompiler:
 
     def _row_iter(
         self, src: A.Node, ctx: Ctx, exprs: list[A.Node],
-    ) -> tuple[list[Column], A.Node | None, Ctx, list[A.Node]] | None:
+    ) -> tuple[list[Column], A.Node | None, Ctx, list[A.Node], int, Table] | None:
         """Iterate the rows of a table (optionally filtered) with context
         transition. A row is identified by the table's key column, so the
-        rows are the values of the key plus the columns the expressions read."""
+        rows are the values of the key plus the columns the expressions read.
+        A table without a key (a fact table) is identified by all of its
+        columns, as DAX does: identical rows are one group, and the caller
+        weights the group by its number of rows. Also returns how many of the
+        leading columns identify a row, and the table."""
         conds: list[A.Node] = []
         node = src
         while isinstance(node, A.Call) and node.name == "FILTER" and len(node.args) == 2:
@@ -737,17 +765,19 @@ class QueryCompiler:
         if table is None:
             return None
         key = self.model.key_column(table.name)
-        if key is None:
-            raise UnsupportedError(
-                f"iterating '{table.name}' row by row with a measure needs a key column: mark one with "
-                "isKey, relate another table to it, or iterate VALUES of a column instead"
-            )
+        if key is not None:
+            ident = [key]
+        else:
+            ident = [c for c in table.columns.values() if c.expression is None]
+            if not ident:
+                raise UnsupportedError(f"'{table.name}' has no columns to iterate")
         if remove:
             ctx = self._remove(ctx, tables=self.model.expanded(table.name))
         reach = self.model.paths_from(table.name)
         exprs = [self._qualify(e, table) for e in exprs]
         conds = [self._qualify(c, table) for c in conds]
-        cols, seen = [key], {(_k(table.name), _k(key.name))}
+        cols = list(ident)
+        seen = {(_k(c.table), _k(c.name)) for c in ident}
         for e in exprs + conds:
             for n in A.walk(e):
                 if isinstance(n, A.ColumnRef) and self.model.has_table(n.table) and _k(n.table) in reach:
@@ -758,9 +788,9 @@ class QueryCompiler:
         cond = None
         for c in conds:
             cond = c if cond is None else A.Binary("&&", cond, c)
-        return cols, cond, ctx, exprs
+        return cols, cond, ctx, exprs, len(ident), table
 
-    def _iter_plan(self, src: A.Node, ctx: Ctx, expr: A.Node) -> dict | None:
+    def _iter_plan(self, src: A.Node, ctx: Ctx, expr: A.Node, env: dict[str, _Var] | None = None) -> dict | None:
         """Decide whether an iterator needs an inner query. Returns None when
         the plain row-by-row path (no measures involved) is enough."""
         top = None
@@ -784,17 +814,34 @@ class QueryCompiler:
             while isinstance(probe, A.Call) and probe.name == "FILTER" and len(probe.args) == 2:
                 conds.append(probe.args[1])
                 probe = probe.args[0]
-            if top is None and not any(self._needs_transition(e) for e in exprs + conds):
+            if top is None and not any(
+                self._needs_transition(e) or self._uses_aggregated_var(e, env or {}) for e in exprs + conds
+            ):
                 return None
             found = self._row_iter(src, ctx, exprs)
             if found is None:
                 if top is not None:
                     raise UnsupportedError("TOPN over this table expression is not supported yet")
                 return None
-            cols, cond, ctx2, exprs = found
+            cols, cond, ctx2, exprs, _, table = found
+            if self.model.key_column(table.name) is None:
+                if top is not None:
+                    raise UnsupportedError(
+                        f"TOPN over the rows of '{table.name}', which has no key column, is not supported")
+                # Identical rows form one group: count them, to weight the group.
+                weight = A.Call("CALCULATE", (A.Call("COUNTROWS", (A.TableRef(table.name),)),))
+                if order is None:
+                    exprs = exprs + [A.Num("0")]  # keeps the weight in the third column
+                exprs = exprs + [weight]
+                weighted = True
+            else:
+                weighted = False
+            if cond is not None:
+                exprs = [A.Call("IF", (cond, e)) for e in exprs]
+            return {"cols": cols, "exprs": exprs, "ctx": ctx2, "top": top, "weighted": weighted}
         if cond is not None:
             exprs = [A.Call("IF", (cond, e)) for e in exprs]
-        return {"cols": cols, "exprs": exprs, "ctx": ctx2, "top": top}
+        return {"cols": cols, "exprs": exprs, "ctx": ctx2, "top": top, "weighted": False}
 
     @staticmethod
     def _is_ascending(node: A.Node) -> bool:
@@ -807,9 +854,11 @@ class QueryCompiler:
     def _nested_sql(
         self, iter_cols: list[Column], exprs: list[A.Node], ctx: Ctx,
         env: dict[str, _Var], stack: tuple[str, ...],
-    ) -> tuple[str, tuple[int, ...]]:
+    ) -> tuple[str, tuple[int, ...], list[int]]:
         """SQL of an inner query grouped by the outer keys plus the iterated
-        columns. Its columns are g0..gN (outer keys first), then v (and o)."""
+        columns. Its columns are g0..gN (outer keys first), then one column
+        per expression, named v, o, w. Also returns, per iterated column, the
+        index of its g column."""
         if ctx.rowctx:
             raise UnsupportedError("an iterator nested inside another column iterator is not supported yet")
         if ctx.time_ops and ctx.time_col is not None and any(
@@ -818,18 +867,10 @@ class QueryCompiler:
             raise UnsupportedError(
                 "iterating date-table columns inside time intelligence is not supported yet"
             )
-        for e in exprs:
-            for n in A.walk(e):
-                if isinstance(n, A.NameRef):
-                    var = env.get(_k(n.name))
-                    if var is not None and var.ast is None:
-                        raise UnsupportedError(
-                            f"variable '{n.name}' holds an aggregated value and is used inside an "
-                            "iterator, which is not supported yet"
-                        )
         cols = [self.group_cols[i] for i in ctx.group]
         n_outer = len(cols)
         row_cols: set[int] = set()
+        positions: list[int] = []
         for c in iter_cols:
             key = (_k(c.table), _k(c.name))
             pos = next((j for j, a in enumerate(cols) if (_k(a.table), _k(a.name)) == key), None)
@@ -837,6 +878,7 @@ class QueryCompiler:
                 cols.append(c)
                 pos = len(cols) - 1
             row_cols.add(pos)
+            positions.append(pos)
 
         sub = self._child()
         sub.group_cols = cols
@@ -844,21 +886,48 @@ class QueryCompiler:
         sub.query_filters = ctx.filters
         sub_ctx = Ctx(tuple(range(n_outer)), ctx.filters, ctx.time_col, ctx.time_ops,
                       rowctx=True, userel=ctx.userel)
-        env_sub = {k: v for k, v in env.items() if v.ast is not None}
+        env_sub = sub._import_vars(exprs, env, self, ctx, stack)
         values = [sub._scalar(e, sub_ctx, env_sub, stack) for e in exprs]
         ctes, from_ = sub._core()
         select = [f'"s"."g{j}" AS "g{j}"' for j in range(len(cols))]
-        select += [f'{v} AS "{name}"' for v, name in zip(values, ("v", "o"))]
+        select += [f'{v} AS "{name}"' for v, name in zip(values, ("v", "o", "w"))]
         sql = ("WITH " + ",\n".join(ctes) + "\n" if ctes else "") + "SELECT " + ", ".join(select)
-        return sql + "\n" + "\n".join(from_), ctx.group
+        return sql + "\n" + "\n".join(from_), ctx.group, positions
+
+    def _import_vars(self, exprs: list[A.Node], env: dict[str, _Var], outer: "QueryCompiler",
+                     outer_ctx: Ctx, stack: tuple[str, ...]) -> dict[str, _Var]:
+        """The variables an inner query (this compiler) can use. A variable
+        that holds an aggregated value is evaluated again inside the inner
+        query, once per cell of the context where it was defined, so that
+        it can be read on every inner row."""
+        out = {k: v for k, v in env.items() if v.ast is not None}
+        wanted = {_k(n.name) for e in exprs for n in A.walk(e) if isinstance(n, A.NameRef)}
+        for name in wanted:
+            var = env.get(name)
+            if var is None or var.ast is not None:
+                continue
+            if var.ctx is None or var.node is None or var.ctx.rowctx:
+                raise UnsupportedError(f"variable '{name}' cannot be used inside this iterator yet")
+            group = []
+            for i in var.ctx.group:
+                if i not in outer_ctx.group:
+                    raise UnsupportedError(
+                        f"variable '{name}' depends on '{outer.group_cols[i].table}'[{outer.group_cols[i].name}], "
+                        "which the iterator no longer sees"
+                    )
+                group.append(outer_ctx.group.index(i))
+            ctx = Ctx(tuple(group), var.ctx.filters, var.ctx.time_col, var.ctx.time_ops, userel=var.ctx.userel)
+            inner_env = self._import_vars([var.node], var.env or {}, outer, outer_ctx, stack)
+            out[name] = _Var(self._scalar(var.node, ctx, inner_env, stack), None, var.node, ctx, inner_env)
+        return out
 
     def _nested(self, agg: str, plan: dict, env: dict[str, _Var], stack: tuple[str, ...]) -> str:
         """Compile `AGGX(<rows>, expr)` as an aggregate over an inner query."""
-        sql, keys = self._nested_sql(plan["cols"], plan["exprs"], plan["ctx"], env, stack)
+        sql, keys, _ = self._nested_sql(plan["cols"], plan["exprs"], plan["ctx"], env, stack)
         top = plan["top"]
-        leaf = NestedLeaf(agg, sql, keys, top[0] if top else None, bool(top and top[1]))
-        idx = self.leaves.setdefault(leaf, len(self.leaves))
-        return f'"l{idx}"."v"'
+        leaf = NestedLeaf(agg, sql, keys, top[0] if top else None, bool(top and top[1]),
+                          plan.get("weighted", False), plan.get("params", ()))
+        return f'"{self._register(leaf)}"."v"'
 
     def _rankx(self, node: A.Call, ctx: Ctx, env: dict[str, _Var], stack: tuple[str, ...]) -> str:
         """RANKX(table, expr [, value [, order [, ties]]]): one plus the number
@@ -875,11 +944,14 @@ class QueryCompiler:
             found = self._row_iter(args[0], ctx, [args[1]])
             if found is None:
                 raise UnsupportedError("RANKX over this table expression is not supported yet")
-            cols, cond, ctx2, (expr,) = found
+            cols, cond, ctx2, (expr,), _, table = found
+            if self.model.key_column(table.name) is None:
+                raise UnsupportedError(
+                    f"RANKX over the rows of '{table.name}', which has no key column, is not supported")
         if cond is not None:
             expr = A.Call("IF", (cond, expr))
-        sql, keys = self._nested_sql(cols, [expr], ctx2, env, stack)
-        idx = self.leaves.setdefault(TableLeaf(sql, keys), len(self.leaves))
+        sql, keys, _ = self._nested_sql(cols, [expr], ctx2, env, stack)
+        idx = self._register(TableLeaf(sql, keys))
         value = self._scalar(args[1] if blank(args[2]) else args[2], ctx, env, stack)
         asc = not blank(args[3]) and self._is_ascending(args[3])
         dense = isinstance(args[4], A.NameRef) and args[4].name.upper() == "DENSE"
@@ -889,7 +961,7 @@ class QueryCompiler:
         count = 'COUNT(DISTINCT "n"."v")' if dense else "COUNT(*)"
         return (
             f"(CASE WHEN {value} IS NULL THEN NULL ELSE "
-            f'(SELECT {count} + 1 FROM "l{idx}" AS "n" WHERE {match}"n"."v" {"<" if asc else ">"} {value}) END)'
+            f'(SELECT {count} + 1 FROM "{idx}" AS "n" WHERE {match}"n"."v" {"<" if asc else ">"} {value}) END)'
         )
 
     # -- table arguments (iterators) -------------------------------------
@@ -985,6 +1057,11 @@ class QueryCompiler:
 
     def _row_sql(self, node: A.Node, colsql: Callable[[str, str], str] | None = None) -> str:
         colsql = colsql or self._colsql
+        if isinstance(node, A.InSet):
+            if node.keys:
+                raise UnsupportedError("a filter computed from measures cannot be used here yet")
+            conds = [self.d.null_safe_eq(f'"fx"."{col}"', self._row_sql(ref, colsql)) for ref, col in node.targets]
+            return f'EXISTS (SELECT 1 FROM "{node.source}" AS "fx" WHERE {" AND ".join(conds) or "TRUE"})'
         if isinstance(node, A.ColumnRef):
             col = self.model.column(node.table, node.column)
             if col.expression is not None:
@@ -1204,7 +1281,8 @@ class QueryCompiler:
                 )
         return new
 
-    def _apply_filters(self, ctx: Ctx, fargs: tuple[A.Node, ...], env: dict[str, _Var]) -> Ctx:
+    def _apply_filters(self, ctx: Ctx, fargs: tuple[A.Node, ...], env: dict[str, _Var],
+                       stack: tuple[str, ...] = ()) -> Ctx:
         rm_tables: set[str] = set()
         rm_cols: set[ColKey] = set()
         rm_all = False
@@ -1293,9 +1371,32 @@ class QueryCompiler:
                         expr = parts[0] if len(parts) == 1 else A.Binary("&&", parts[0], parts[1])
                         adds.append(Filter(frozenset({col}), expr))
                     return
+                if name == "TOPN":
+                    if len(arg.args) not in (3, 4):
+                        raise UnsupportedError("TOPN is supported as TOPN(n, table, order expression [, ASC|DESC])")
+                    adds.append(self._set_filter(arg, ctx, env, stack, override, rm_cols, rm_tables))
+                    return
+                if name == "TREATAS":
+                    if len(arg.args) < 2:
+                        raise CompileError("TREATAS expects a table expression and one or more columns")
+                    targets = [self._resolve_colref(a) if isinstance(a, A.ColumnRef) else None for a in arg.args[1:]]
+                    if not all(isinstance(t, Column) for t in targets):
+                        raise CompileError("TREATAS expects columns after the table expression")
+                    if isinstance(arg.args[0], A.SetLiteral) and len(targets) == 1:
+                        add_bool(A.Binary("IN", A.ColumnRef(targets[0].table, targets[0].name), arg.args[0]), override)
+                        return
+                    adds.append(self._set_filter(arg.args[0], ctx, env, stack, override, rm_cols, rm_tables,
+                                                 targets=targets))
+                    return
                 if name == "FILTER":
                     self._arity(arg, 2)
                     src, cond = arg.args
+                    running = (isinstance(src, A.Call) and src.name == "ALL"
+                               and self._time_from_predicate(cond) is not None)
+                    if not running and (self._needs_transition(cond) or self._uses_aggregated_var(cond, env)):
+                        # A condition on a measure: compute the set of rows that pass.
+                        adds.append(self._set_filter(arg, ctx, env, stack, override, rm_cols, rm_tables))
+                        return
                     if isinstance(src, A.Call) and src.name == "ALL":
                         # Running total: the date context must survive, because
                         # the time operation is anchored on it.
@@ -1346,6 +1447,80 @@ class QueryCompiler:
                 )
             new = self._apply_time(new, col, op)
         return new
+
+    def _uses_aggregated_var(self, node: A.Node, env: dict[str, _Var]) -> bool:
+        for n in A.walk(node):
+            if isinstance(n, A.NameRef):
+                var = env.get(_k(n.name))
+                if var is not None and var.ast is None:
+                    return True
+        return False
+
+    def _set_filter(
+        self, node: A.Node, ctx: Ctx, env: dict[str, _Var], stack: tuple[str, ...], override: bool,
+        rm_cols: set[ColKey], rm_tables: set[str], targets: list[Column] | None = None,
+    ) -> Filter:
+        """A CALCULATE filter that is a table computed from measures:
+        FILTER(<rows>, <condition on measures>), TOPN(n, <rows>, <order>), or
+        TREATAS(<rows>, <columns>). The rows are computed once per cell of the
+        current context (a query block), and the filter keeps the rows of the
+        data that appear in that cell's set."""
+        top = None
+        cond: A.Node | None = None
+        src = node
+        if isinstance(node, A.Call) and node.name == "TOPN":
+            n = self._int_literal(node.args[0])
+            if n is None or n < 1:
+                raise UnsupportedError("TOPN needs a literal positive number of rows")
+            asc = len(node.args) == 4 and self._is_ascending(node.args[3])
+            top, src, order = (n, asc), node.args[1], node.args[2]
+        elif isinstance(node, A.Call) and node.name == "FILTER" and targets is None:
+            src, cond = node.args
+        from_all = (isinstance(src, A.Call) and src.name in ("ALL", "ALLSELECTED"))
+        exprs: list[A.Node] = [cond if cond is not None else A.Bool(True)]
+        if top is not None:
+            exprs.append(order)
+        it = self._column_iter(src, ctx)
+        if it is not None:
+            cols, c0, ctx2 = it
+            ident = cols
+            table = None
+        else:
+            found = self._row_iter(src, ctx, exprs)
+            if found is None:
+                raise UnsupportedError("this table expression is not supported as a CALCULATE filter yet")
+            cols, c0, ctx2, exprs, n_ident, table = found
+            ident = cols[:n_ident]
+        if c0 is not None:
+            exprs = [A.Call("IF", (c0, exprs[0]))] + exprs[1:]
+        if targets is not None and len(targets) != len(ident):
+            raise CompileError("TREATAS needs as many columns as the table expression has")
+        sql, keys, positions = self._nested_sql(cols, exprs, ctx2, env, stack)
+        if top is not None:
+            part = ", ".join(f'"q"."g{j}"' for j in range(len(keys)))
+            sql = (
+                f'SELECT * FROM (\n  SELECT "q".*, RANK() OVER ({"PARTITION BY " + part + " " if part else ""}'
+                f'ORDER BY "q"."o" {"ASC" if top[1] else "DESC"} NULLS LAST) AS "rk"\n  FROM (\n'
+                f'{_indent(sql, 4)}\n  ) AS "q"\n) AS "t" WHERE "t"."rk" <= {top[0]} AND "t"."v"'
+            )
+        else:
+            sql = f'SELECT * FROM (\n{_indent(sql)}\n) AS "t" WHERE "t"."v"'
+        name = self._register(TableLeaf(sql, keys))
+        on = targets if targets is not None else ident
+        pairs = tuple((A.ColumnRef(c.table, c.name), f"g{pos}") for c, pos in zip(on, positions))
+        key_pairs = tuple((self._group_ref(i), f"g{j}") for j, i in enumerate(keys))
+        colkeys = frozenset((_k(c.table), _k(c.name)) for c in on)
+        if override:
+            if targets is not None:
+                rm_cols.update(colkeys)  # TREATAS replaces the filters on its target columns
+            elif from_all:
+                if table is not None:
+                    rm_tables.update(self.model.expanded(table.name))
+                else:
+                    rm_cols.update(colkeys)
+            # Over VALUES or the visible rows, the set is already within the
+            # current filter, so replacing that filter equals keeping it.
+        return Filter(colkeys, A.InSet(name, pairs, key_pairs))
 
     def _date_col(self, node: A.Node, fn: str) -> ColKey:
         if not isinstance(node, A.ColumnRef):
@@ -1433,16 +1608,37 @@ class QueryCompiler:
         return replace(ctx, time_col=col, time_ops=ctx.time_ops + (op,))
 
     # -- leaves ----------------------------------------------------------
-    def _leaf(self, agg: str, base: str, expr: A.Node | None, row_filters: tuple[A.Node, ...], ctx: Ctx) -> str:
+    def _group_index(self, ref: A.ColumnRef) -> int | None:
+        key = (_k(ref.table), _k(ref.column))
+        for i, c in enumerate(self.group_cols):
+            if (_k(c.table), _k(c.name)) == key:
+                return i
+        return None
+
+    def _leaf(self, agg: str, base: str, expr: A.Node | None, row_filters: tuple[A.Node, ...], ctx: Ctx,
+              params: tuple = ()) -> str:
         reach = self.model.paths_from(base, ctx.userel)
-        group = tuple(i for i in ctx.group if _k(self.group_cols[i].table) in reach)
+        group = [i for i in ctx.group if _k(self.group_cols[i].table) in reach]
         filters = tuple(f for f in ctx.filters if all(t in reach for t in f.tables))
+        via: list[int] = []
+        for f in filters:
+            if isinstance(f.expr, A.InSet):
+                for ref, _ in f.expr.keys:
+                    i = self._group_index(ref)
+                    if i is None:
+                        raise UnsupportedError(
+                            "a filter computed from measures cannot be used where its grouping column "
+                            f"'{ref.table}'[{ref.column}] is no longer part of the query"
+                        )
+                    if i not in group and i not in via:
+                        via.append(i)  # the value comes from the set, not from the row
         time_col, time_ops = ctx.time_col, ctx.time_ops
         if not time_ops or time_col is None or time_col[0] not in reach:
             time_col, time_ops = None, ()
-        leaf = Leaf(agg, base, expr, row_filters, Ctx(group, filters, time_col, time_ops, userel=ctx.userel))
-        idx = self.leaves.setdefault(leaf, len(self.leaves))
-        return f'"l{idx}"."v"'
+        leaf = Leaf(agg, base, expr, row_filters,
+                    Ctx(tuple(sorted(group + via)), filters, time_col, time_ops, userel=ctx.userel),
+                    params, tuple(sorted(via)))
+        return f'"{self._register(leaf)}"."v"'
 
     def _source(self, base: str, tables: set[str], userel: frozenset[str] = frozenset()) -> tuple[list[str], list[str]]:
         """FROM clause for `base` joined (many-to-one) to the given tables,
@@ -1490,10 +1686,24 @@ class QueryCompiler:
         return A.ColumnRef(col.table, col.name)
 
     def _nested_leaf_sql(self, leaf: NestedLeaf) -> tuple[str, tuple[int, ...]]:
-        agg = {
-            "SUM": 'SUM("n"."v")', "AVG": 'AVG("n"."v")', "MIN": 'MIN("n"."v")',
-            "MAX": 'MAX("n"."v")', "COUNT": 'NULLIF(COUNT("n"."v"), 0)',
-        }[leaf.agg]
+        if leaf.weighted:
+            w = 'CASE WHEN "n"."v" IS NOT NULL THEN "n"."w" END'
+            agg = {
+                "SUM": 'SUM("n"."v" * "n"."w")', "AVG": f'SUM("n"."v" * "n"."w") / SUM({w})',
+                "MIN": 'MIN("n"."v")', "MAX": 'MAX("n"."v")', "COUNT": f"NULLIF(SUM({w}), 0)",
+            }.get(leaf.agg)
+            if agg is None:
+                raise UnsupportedError("this aggregation over the rows of a table without a key is not supported")
+        elif leaf.agg == "CONCAT":
+            sep, by_o, desc = leaf.params
+            order = '"n"."o"' if by_o else '"n"."v"'
+            agg = (f'STRING_AGG(CAST("n"."v" AS VARCHAR), {sep} '
+                   f'ORDER BY {order} {"DESC" if desc else "ASC"}, "n"."v")')
+        else:
+            agg = {
+                "SUM": 'SUM("n"."v")', "AVG": 'AVG("n"."v")', "MIN": 'MIN("n"."v")',
+                "MAX": 'MAX("n"."v")', "COUNT": 'NULLIF(COUNT("n"."v"), 0)',
+            }[leaf.agg]
         keys = [f'"g{j}"' for j in range(len(leaf.keys))]
         inner = leaf.sql
         if leaf.top is not None:
@@ -1518,9 +1728,25 @@ class QueryCompiler:
         time_t = ctx.time_col[0] if ctx.time_col else None
 
         tables = self._expr_tables(leaf.expr)
+        sets = [f.expr for f in ctx.filters if isinstance(f.expr, A.InSet)]
+        set_alias = {id(fs): f"fs{n}" for n, fs in enumerate(sets)}
+        via_expr: dict[int, str] = {}
+        for fs in sets:
+            for ref, col in fs.keys:
+                i = self._group_index(ref)
+                if i in leaf.via and i not in via_expr:
+                    via_expr[i] = f'"{set_alias[id(fs)]}"."{col}"'
+
         where: list[str] = []
         ctx_filters: list[Filter] = []
         for f in ctx.filters:
+            if isinstance(f.expr, A.InSet):
+                if time_t is not None and f.tables == {time_t}:
+                    raise UnsupportedError(
+                        "a filter computed from measures on the date table inside time intelligence "
+                        "is not supported yet")
+                tables |= self._expr_tables(A.InSet("", f.expr.targets))
+                continue
             if time_t is not None and f.tables == {time_t}:
                 ctx_filters.append(f)
                 continue
@@ -1533,14 +1759,18 @@ class QueryCompiler:
         select: list[str] = []
         group_by: list[str] = []
         ctx_group: list[int] = []
+        group_expr: dict[int, str] = {}
         for i in ctx.group:
             ref = self._group_ref(i)
-            if time_t is not None and _k(ref.table) == time_t:
+            if i in via_expr:
+                expr = via_expr[i]
+            elif time_t is not None and _k(ref.table) == time_t:
                 ctx_group.append(i)
                 expr = f'"dctx"."g{i}"'
             else:
                 tables |= self._expr_tables(ref)
                 expr = self._row_sql(ref)
+            group_expr[i] = expr
             select.append(f'{expr} AS "g{i}"')
             group_by.append(expr)
         if time_t is not None:
@@ -1550,6 +1780,16 @@ class QueryCompiler:
         where = secured + where
         if time_t is not None:
             from_.append(self._time_join(leaf, ctx_filters, ctx_group))
+        for fs in sets:
+            alias = set_alias[id(fs)]
+            conds = [self.d.null_safe_eq(f'"{alias}"."{col}"', self._row_sql(ref)) for ref, col in fs.targets]
+            for ref, col in fs.keys:
+                i = self._group_index(ref)
+                if i not in leaf.via:  # the cell's value of this column is known: match it
+                    conds.append(self.d.null_safe_eq(f'"{alias}"."{col}"', group_expr[i]))
+                elif via_expr[i] != f'"{alias}"."{col}"':  # a second set keyed on the same column
+                    conds.append(self.d.null_safe_eq(f'"{alias}"."{col}"', via_expr[i]))
+            from_.append(f'JOIN "{fs.source}" AS "{alias}" ON ' + (" AND ".join(conds) or "TRUE"))
 
         x = self._row_sql(leaf.expr) if leaf.expr is not None else None
         agg = {
@@ -1641,24 +1881,24 @@ class QueryCompiler:
         d = self.d
         n_group = len(self.group_cols)
         ctes: list[str] = []
-        leaves: list[tuple[object, int]] = []  # the leaves joined to the spine
+        leaves: list[tuple[object, str]] = []  # the leaves joined to the spine
         leaf_keys: list[tuple[int, ...]] = []
-        for leaf, idx in sorted(self.leaves.items(), key=lambda kv: kv[1]):
+        for leaf, idx in list(self.leaves.items()):  # in creation order: a block may use earlier ones
             sql, keys = self._leaf_sql(leaf)
-            ctes.append(f'"l{idx}" AS (\n{_indent(sql)}\n)')
+            ctes.append(f'"{idx}" AS (\n{_indent(sql)}\n)')
             if not isinstance(leaf, TableLeaf):
                 leaves.append((leaf, idx))
                 leaf_keys.append(keys)
 
         if n_group == 0:
             from_ = ['FROM (SELECT 1 AS "one") AS "s"']
-            from_ += [f'CROSS JOIN "l{idx}"' for _, idx in leaves]
+            from_ += [f'CROSS JOIN "{idx}"' for _, idx in leaves]
             return ctes, from_
 
         all_keys = tuple(range(n_group))
         if leaves and all(k == all_keys for k in leaf_keys):
             spine = "\nUNION\n".join(
-                "SELECT " + ", ".join(f'"g{i}"' for i in all_keys) + f' FROM "l{idx}"'
+                "SELECT " + ", ".join(f'"g{i}"' for i in all_keys) + f' FROM "{idx}"'
                 for _, idx in leaves
             )
         else:
@@ -1667,7 +1907,7 @@ class QueryCompiler:
             # of the full-grain leaves so that blank members (fact rows
             # with no matching dimension row) are not lost.
             parts = [self._dimension_spine()] + [
-                "SELECT " + ", ".join(f'"g{i}"' for i in all_keys) + f' FROM "l{idx}"'
+                "SELECT " + ", ".join(f'"g{i}"' for i in all_keys) + f' FROM "{idx}"'
                 for (_, idx), k in zip(leaves, leaf_keys) if k == all_keys
             ]
             spine = "\nUNION\n".join(parts)
@@ -1675,10 +1915,10 @@ class QueryCompiler:
         from_ = ['FROM "s"']
         for (_, idx), keys in zip(leaves, leaf_keys):
             if keys:
-                on = " AND ".join(d.null_safe_eq(f'"s"."g{i}"', f'"l{idx}"."g{i}"') for i in keys)
-                from_.append(f'LEFT JOIN "l{idx}" ON {on}')
+                on = " AND ".join(d.null_safe_eq(f'"s"."g{i}"', f'"{idx}"."g{i}"') for i in keys)
+                from_.append(f'LEFT JOIN "{idx}" ON {on}')
             else:
-                from_.append(f'CROSS JOIN "l{idx}"')
+                from_.append(f'CROSS JOIN "{idx}"')
         return ctes, from_
 
     def _assemble(self, query: Query, measures: list[tuple[str, str, Measure | None]]) -> CompiledQuery:
