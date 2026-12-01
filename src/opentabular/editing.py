@@ -5,6 +5,7 @@ measure compiled; if anything fails, the files are put back as they were.
 """
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from .security import Identity
 from .tmdl import TmdlError
 from .tmdl_edit import EditError, delete_measure, upsert_measure
 
-MAX_UPLOAD = 200 * 1024 * 1024
+MAX_UPLOAD = int(float(os.environ.get("OTAB_MAX_UPLOAD_MB", "200")) * 1024 * 1024)
 
 
 class ChangeRefused(Exception):

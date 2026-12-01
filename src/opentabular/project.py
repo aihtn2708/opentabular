@@ -78,6 +78,19 @@ class Project:
         config = yaml.safe_load(cfg_file.read_text(encoding="utf-8")) or {}
         if not isinstance(config, dict):
             raise ProjectError(f"{cfg_file}: expected a mapping at the top level")
+        security = config.get("security")
+        if isinstance(security, dict) and security.get("users_file"):
+            # People and password hashes kept apart from the model, out of git.
+            users_path = root / str(security["users_file"])
+            users = []
+            if users_path.is_file():
+                data = yaml.safe_load(users_path.read_text(encoding="utf-8")) or []
+                users = data.get("users", []) if isinstance(data, dict) else data
+                if not isinstance(users, list):
+                    raise ProjectError(f"{users_path}: expected a list of users")
+            if security.get("users"):
+                raise ProjectError(f"{cfg_file}: list users either in security.users or in users_file, not both")
+            config = {**config, "security": {**security, "users": users}}
         model = load_model(root / str(config.get("model", "definition")))
         return cls(root=root, model=model, config=config)
 

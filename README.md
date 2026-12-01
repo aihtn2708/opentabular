@@ -17,7 +17,7 @@ The same model then serves three purposes:
 
 Every number carries its working: definition, owner, trust level, lineage and the SQL that ran.
 
-> **Status: prototype (0.5).** A documented subset of DAX is compiled (104 functions). It runs on DuckDB and
+> **Status: prototype (0.6).** A documented subset of DAX is compiled (104 functions). It runs on DuckDB and
 > PostgreSQL; Snowflake and BigQuery connections exist but have not been run against live accounts.
 > "OpenTabular" is a working name. The project is not affiliated with Microsoft.
 
@@ -64,6 +64,9 @@ Then, in the browser:
   `otab validate`.
 
 More in [Self-service BI](docs/self-service.md).
+
+To run it for a team on your own servers (Docker Compose with HTTPS, a Linux
+service, or Kubernetes), see [SELF-HOSTING.md](SELF-HOSTING.md).
 
 ## Quick start with the example
 
@@ -151,6 +154,7 @@ partition (`schemaName`.`entityName`). Column names map through `sourceColumn`.
 | `otab serve` | Explorer, dashboards, data page, data apps and HTTP API on http://127.0.0.1:7979/ |
 | `otab mcp` | Serve the model to AI clients over MCP (stdio) |
 | `otab agent setup` | Write `AGENTS.md` and skills that teach coding agents to model and build apps |
+| `otab user add/list/password/remove` | Manage the people who can sign in (kept in `users.yml`, out of git) |
 | `otab hash-password` | Make a password hash for a user in `opentabular.yml` |
 | `otab functions` | List supported DAX functions |
 
@@ -233,18 +237,18 @@ role 'Vietnam Sales'
 	tablePermission Customer = Customer[Country] = "Vietnam"
 ```
 
-Who holds which role is deployment configuration in `opentabular.yml`:
+Who holds which role is deployment configuration, managed with `otab user`:
 
-```yaml
-security:
-  users:
-    - name: alice
-      password_hash: pbkdf2_sha256$600000$...   # from `otab hash-password`
-      roles: [Vietnam Sales]
-    - name: owner
-      password_hash: pbkdf2_sha256$600000$...
-      admin: true                                # no row restriction
+```bash
+otab user add alice --role "Vietnam Sales"     # asks for a password
+otab user add owner --admin                    # no row restriction
+otab user add lan --role "Vietnam Sales" --editor   # may also change data, measures, dashboards
 ```
+
+The accounts go to `users.yml` in the project (named by `security.users_file` in
+`opentabular.yml`), which is listed in `.gitignore` so password hashes stay out of git.
+Accounts can also be written by hand under `security.users`, with hashes from
+`otab hash-password`.
 
 - A role's filter reaches fact tables through relationships, and is added beneath the DAX,
   so `ALL()`, `REMOVEFILTERS()` and `CALCULATE` cannot remove it.
@@ -451,7 +455,9 @@ and for the places where results can differ from Power BI.
   hand-calculated values, hand-written SQL, and DuckDB against PostgreSQL, not against
   Power BI itself.
 - No export to Open Semantic Interchange yet.
-- Sign-in is HTTP Basic with accounts in a file. There is no single sign-on.
+- Sign-in is HTTP Basic with accounts in a file. There is no single sign-on; an
+  authenticating proxy can be added in front (see SELF-HOSTING.md).
+- One server process per project: the project is files on one disk.
 - The keyword question reader understands English and the names in your model; it does not
   understand relative dates such as "last quarter". A connected AI model reads freer
   phrasing. `sortByColumn` is not applied yet, so a month-name column sorts alphabetically;
