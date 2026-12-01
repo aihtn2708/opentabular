@@ -35,7 +35,7 @@ COPY src /tmp/otab-src/src
 # Wheels in deploy/wheels (from deploy/download-wheels.sh) allow a build with no access to PyPI.
 COPY deploy/wheels /tmp/otab-wheels
 RUN if ls /tmp/otab-wheels/*.whl >/dev/null 2>&1; then \
-      /opt/otab/bin/pip install --no-cache-dir --no-index --find-links /tmp/otab-wheels "opentabular[${EXTRAS}]"; \
+      /opt/otab/bin/pip install --no-cache-dir --no-index --find-links /tmp/otab-wheels "/tmp/otab-src[${EXTRAS}]"; \
     else \
       /opt/otab/bin/pip install --no-cache-dir "/tmp/otab-src[${EXTRAS}]"; \
     fi \
