@@ -115,8 +115,12 @@ def test_upload_adds_a_table_and_links_it(served, tmp_path):
     assert status == 200 and sum(r[1] for r in body["rows"]) == 175
     status, body = call(base + "/api/data/upload?name=evil.sh", raw=b"rm -rf /")
     assert status == 400 and "unsupported file type" in body["error"]
-    status, body = call(base + "/api/data/upload?name=broken.csv", raw=b"\x00\x01")
-    assert status == 400 and not (project / "data" / "broken.csv").exists()
+    for raw in (b"\x00\x01", b'a"\x00,b\n1,2\n', b"\xff\xfe\x00x\n"):
+        status, body = call(base + "/api/data/upload?name=broken.csv", raw=raw)
+        assert status == 400 and not (project / "data" / "broken.csv").exists(), body
+    status, body = call(base + "/api/data/upload?name=quoted.csv", raw=b'say "hi",n\nx,2\ny,3\n')
+    assert status == 200 and [c["name"] for c in body["tables"][0]["columns"]] == ['Say "hi"', "N"]
+    assert call(base + "/api/query", {"measures": ["Total N"]})[1]["rows"] == [[5]]
 
 
 def test_only_editors_change_the_model(tmp_path):

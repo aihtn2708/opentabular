@@ -73,11 +73,13 @@ def save_upload(root: Path, filename: str, stream, length: int) -> dict:
     try:
         result = import_files(root, [target], move=True)
         Project.load(root)  # the whole model must still load
-    except (ImportError_, ProjectError, TmdlError, EditError) as e:
+    except Exception as e:  # noqa: BLE001 - whatever failed, leave the project as it was
         _restore(root, saved)
         if target.exists():
             target.unlink()
-        raise ChangeRefused(str(e)) from None
+        if isinstance(e, (ImportError_, ProjectError, TmdlError, EditError)):
+            raise ChangeRefused(str(e)) from None
+        raise ChangeRefused(f"{name} could not be added: {e}") from None
     return result.as_dict()
 
 

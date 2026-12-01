@@ -189,6 +189,8 @@ def _profile(con, path: Path, name: str, rel: str, taken_cols: set[str] | None =
         raise ImportError_(f"{path.name}: could not read the file: {e}") from None
     if not described:
         raise ImportError_(f"{path.name}: the file has no columns")
+    if any(re.search(r"[\x00-\x1f\x7f]", str(col)) for col, *_ in described):
+        raise ImportError_(f"{path.name}: a column name holds control characters; is this a text file?")
     q = lambda c: '"' + c.replace('"', '""') + '"'  # noqa: E731
     parts = ["COUNT(*)"]
     for col, typ, *_ in described:
@@ -197,7 +199,10 @@ def _profile(con, path: Path, name: str, rel: str, taken_cols: set[str] | None =
             parts.append(f"BOOL_AND(CAST({q(col)} AS TIME) = TIME '00:00:00')")
         else:
             parts.append("NULL")
-    stats = con.execute(f"SELECT {', '.join(parts)} FROM {rel_sql}").fetchone()
+    try:
+        stats = con.execute(f"SELECT {', '.join(parts)} FROM {rel_sql}").fetchone()
+    except Exception as e:  # noqa: BLE001 - unreadable values or odd column names
+        raise ImportError_(f"{path.name}: could not read the file: {e}") from None
     rows = int(stats[0])
     if rows == 0:
         raise ImportError_(f"{path.name}: no data rows under the header")
