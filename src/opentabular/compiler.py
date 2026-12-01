@@ -25,6 +25,7 @@ fewer keys, "percent of total" style measures fall out of the join naturally.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 from typing import Callable
 
@@ -2361,9 +2362,14 @@ class QueryCompiler:
     def _order_by(self, query: Query, out_cols: list[OutputColumn]) -> list[str]:
         d = self.d
         by_name = {c.name.casefold(): c.name for c in out_cols}
+        def ref_key(text: str) -> str:  # 'Product'[Color] and Product[Color] alike
+            m = re.match(r"^\s*'?((?:[^'\[]|'')+?)'?\s*\[(.+)\]\s*$", text)
+            return f"\x00{m.group(1).replace(chr(39) * 2, chr(39))}[{m.group(2)}]".casefold() if m else text.casefold()
+
         for c in out_cols:
             if c.source:
                 by_name.setdefault(c.source.casefold(), c.name)
+                by_name.setdefault(ref_key(c.source), c.name)
         order: list[str] = []
         for spec in query.order_by:
             text = str(spec).strip()
@@ -2374,6 +2380,8 @@ class QueryCompiler:
             elif low.endswith(" asc"):
                 text = text[:-4].strip()
             key = text.strip("[]").casefold() if text.startswith("[") else text.casefold()
+            if key not in by_name and "[" in text:
+                key = ref_key(text)
             if key not in by_name:
                 raise CompileError(f"order_by {spec!r} is not an output column")
             order.append(f"{d.quote(by_name[key])} {direction} NULLS LAST")

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
 import click
 
@@ -272,6 +273,12 @@ def serve(project_path: str, host: str, port: int, allow_adhoc: bool, user: str,
     from .security import Identity, SecurityError
     from .server import make_server
 
+    root = Path(project_path)
+    if not (root / "opentabular.yml").exists() and (not root.exists() or not any(root.iterdir())):
+        from .ingest import ensure_project
+
+        ensure_project(root)
+        click.echo(f"Started an empty project in {root.resolve()}: open /data to add your files.")
     project = _load(project_path)
     has_users = bool((project.config.get("security") or {}).get("users"))
     if host not in ("127.0.0.1", "localhost", "::1") and not password and not has_users:
@@ -288,6 +295,7 @@ def serve(project_path: str, host: str, port: int, allow_adhoc: bool, user: str,
                               else f"user '{user}' with the shared password" if password
                               else "none (localhost only)"))
     click.echo(f"Explorer:  http://{host}:{port}/")
+    click.echo(f"Data:      http://{host}:{port}/data")
     for app in server.holder.apps():
         click.echo(f"App:       http://{host}:{port}/apps/{app}")
     click.echo("The model reloads when a .tmdl or .yml file changes. Ctrl+C to stop.")
@@ -339,6 +347,61 @@ def search(project_path: str, text: str) -> None:
         click.echo(f"{h['kind']:<8} {label}" + (f"  {h['description']}" if h.get("description") else ""))
     if not hits:
         click.echo("no matches")
+
+
+@main.command()
+@click.argument("question", nargs=-1, required=True)
+@project_option
+@click.option("--no-ai", is_flag=True, help="Use the keyword reader even when an AI model is configured.")
+@click.option("--role", "roles", multiple=True, help="Ask as a viewer holding this security role. Repeatable.")
+@click.option("--user", default=None, help="Viewer name, returned by USERNAME() in role filters.")
+@click.option("--json", "as_json", is_flag=True, help="Print the answer as JSON.")
+def ask(question: tuple[str, ...], project_path: str, no_ai: bool, roles, user, as_json: bool) -> None:
+    """Ask a question in plain language, e.g. otab ask top 5 products by sales in 2024"""
+    from .ask import AskError, ask as run_ask
+
+    project = _load(project_path)
+    try:
+        out = run_ask(project, " ".join(question), _identity(roles, user), use_ai=not no_ai)
+    except (AskError, CompileError) as e:
+        raise click.ClickException(str(e)) from None
+    if as_json:
+        click.echo(json.dumps(out, default=str, indent=2))
+        return
+    click.echo(f"Read as: {out['understood']}" + (f"  ({out['engine']})" if out["engine"] != "keywords" else ""))
+    if out["explanation"]:
+        click.echo(out["explanation"])
+    for n in out["notes"]:
+        click.echo(f"Note: {n}")
+    click.echo("")
+    click.echo(_table([c["name"] for c in out["columns"]], out["rows"]))
+
+
+@main.command("add-data")
+@click.argument("files", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False))
+@project_option
+def add_data(files: tuple[str, ...], project_path: str) -> None:
+    """Add CSV, Excel or Parquet files to a project (created if missing).
+
+    Each file (each sheet of a workbook) becomes a table with starter
+    measures; relationships and a calendar are found from the data."""
+    from .ingest import ImportError_, import_files
+
+    try:
+        result = import_files(project_path, list(files))
+    except ImportError_ as e:
+        raise click.ClickException(str(e)) from None
+    for t in result.tables:
+        key = f", key {t['key']}" if t["key"] else ""
+        click.echo(f"table      '{t['name']}' from {t['file']}: {t['rows']:,} rows, {len(t['columns'])} columns{key}")
+    for r in result.relationships:
+        click.echo(f"relates    {r}")
+    if result.calendar:
+        click.echo(f"calendar   '{result.calendar}' covers the date columns")
+    click.echo(f"measures   {', '.join(f'[{m}]' for m in result.measures)}")
+    for n in result.notes:
+        click.echo(f"note       {n}")
+    click.echo(f"Next: otab serve -p {project_path}   (or edit the files in definition/)")
 
 
 @main.command("hash-password")

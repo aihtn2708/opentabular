@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data and measures</title>
+<style>
+  :root { color-scheme: light dark; --bg:#fcfcfb; --panel:#f2f1ed; --rule:#e6e5e0; --ink:#0b0b0b; --ink-2:#52514e;
+    --pick:#e4eefb; --pick-edge:#2a78d6; --danger:#a12622; --good:#1f7a3a; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#1a1a19; --panel:#252523; --rule:#31302d; --ink:#f0efec;
+    --ink-2:#c3c2b7; --pick:#1d2f47; --pick-edge:#3987e5; --danger:#f08a85; --good:#6cc287; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+    font: 14px/1.45 "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  header { display:flex; align-items:baseline; gap:20px; padding:16px 24px; border-bottom:1px solid var(--rule); }
+  header h1 { font-size:17px; font-weight:650; margin:0; }
+  header nav a { color:var(--ink-2); margin-right:14px; text-decoration:none; }
+  header nav a[aria-current] { color:var(--ink); font-weight:600; }
+  .page { display:grid; grid-template-columns:minmax(0,1fr) 440px; }
+  main, .editor { padding:20px 24px; }
+  .editor { border-left:1px solid var(--rule); background:var(--panel); min-height:calc(100vh - 56px); }
+  h2 { font-size:13px; font-weight:650; margin:24px 0 8px; }
+  .sub { color:var(--ink-2); margin:2px 0 14px; font-size:13px; max-width:70ch; }
+  .drop { border:1.5px dashed var(--rule); border-radius:10px; padding:26px; text-align:center; color:var(--ink-2); }
+  .drop.over { border-color:var(--pick-edge); background:var(--pick); color:var(--ink); }
+  .drop strong { color:var(--ink); }
+  button, .button { font:inherit; border:1px solid var(--rule); background:var(--bg); color:var(--ink);
+    border-radius:7px; padding:6px 12px; cursor:pointer; }
+  button:hover { background:var(--panel); }
+  button.primary { background:var(--pick-edge); border-color:var(--pick-edge); color:#fff; }
+  button.danger { color:var(--danger); }
+  button:disabled { opacity:.5; cursor:default; }
+  :focus-visible { outline:2px solid var(--pick-edge); outline-offset:1px; }
+  .table { border-top:1px solid var(--rule); padding:12px 0; }
+  .table summary { cursor:pointer; display:flex; gap:10px; align-items:baseline; list-style:none; }
+  .table summary::-webkit-details-marker { display:none; }
+  .table summary b { font-weight:600; }
+  .meta { color:var(--ink-2); font-size:12.5px; }
+  .cols { display:flex; flex-wrap:wrap; gap:4px 14px; margin:8px 0 4px; font-size:13px; }
+  .cols span em { color:var(--ink-2); font-style:normal; font-size:12px; }
+  .measure { display:flex; gap:10px; width:100%; text-align:left; border:0; border-left:3px solid transparent;
+    border-radius:0 6px 6px 0; background:none; padding:4px 8px; }
+  .measure code { color:var(--ink-2); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; text-align:right; }
+  .measure[aria-pressed=true] { background:var(--pick); border-left-color:var(--pick-edge); }
+  label { display:block; font-size:12.5px; color:var(--ink-2); margin:12px 0 4px; }
+  input, select, textarea { width:100%; font:inherit; color:inherit; background:var(--bg);
+    border:1px solid var(--rule); border-radius:7px; padding:7px 10px; }
+  textarea { font-family:ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size:13px; min-height:120px; resize:vertical; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
+  .actions { display:flex; gap:8px; margin-top:16px; flex-wrap:wrap; }
+  .msg { margin:12px 0 0; padding:9px 12px; border-radius:8px; border:1px solid var(--rule); white-space:pre-wrap; }
+  .msg.bad { border-color:var(--danger); color:var(--danger); }
+  .msg.ok { border-color:var(--good); color:var(--good); }
+  .rels li { margin:2px 0; } .rels .off { color:var(--ink-2); }
+  .empty { color:var(--ink-2); max-width:52ch; }
+  @media (max-width: 960px) { .page { grid-template-columns:1fr; } .editor { border-left:0; border-top:1px solid var(--rule); min-height:0; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Data and measures</h1>
+  <nav><a href="/">Explore</a><a href="/dashboards">Dashboards</a><a href="/data" aria-current="page">Data</a></nav>
+</header>
+<div class="page">
+  <main>
+    <div class="drop" id="drop">
+      <p><strong>Drop CSV, Excel or Parquet files here</strong>, or <button type="button" id="pick">choose files</button></p>
+      <p class="meta">Each file (each sheet of a workbook) becomes a table. Relationships, a calendar and starter
+        measures are worked out from the data; you can change all of them.</p>
+      <input type="file" id="files" multiple accept=".csv,.tsv,.parquet,.xlsx,.xlsm" hidden>
+    </div>
+    <div id="upload-msg" aria-live="polite"></div>
+    <div id="model"></div>
+  </main>
+  <section class="editor" aria-labelledby="editor-title">
+    <h2 id="editor-title" style="margin-top:0">New measure</h2>
+    <p class="sub">A measure is a DAX formula that every page and question uses by name. Pick one on the left to change it.</p>
+    <form id="form">
+      <div class="row">
+        <div><label for="m-name">Name</label><input id="m-name" required autocomplete="off"></div>
+        <div><label for="m-table">Table</label><select id="m-table" required></select></div>
+      </div>
+      <label for="m-expr">DAX formula</label>
+      <textarea id="m-expr" required spellcheck="false" placeholder="SUM(Sales[Amount])"></textarea>
+      <label for="m-desc">Description, shown to people and to AI assistants</label>
+      <input id="m-desc" autocomplete="off">
+      <div class="row">
+        <div><label for="m-format">Format</label>
+          <select id="m-format"><option value="">Default</option><option>#,##0</option><option>#,##0.00</option>
+            <option>0.0%</option><option>$#,##0</option><option>$#,##0.00</option></select></div>
+        <div><label for="m-folder">Folder</label><input id="m-folder" autocomplete="off"></div>
+      </div>
+      <div class="actions">
+        <button type="button" id="preview">Preview total</button>
+        <button type="submit" class="primary" id="save">Save measure</button>
+        <button type="button" id="new">New</button>
+        <button type="button" class="danger" id="delete" hidden>Delete</button>
+      </div>
+    </form>
+    <div id="form-msg" aria-live="polite"></div>
+  </section>
+</div>
+<script>
+(function () {
+  const $ = id => document.getElementById(id);
+  const el = (tag, attrs = {}, ...kids) => {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) k.startsWith('on') ? n.addEventListener(k.slice(2), v) : n.setAttribute(k, v);
+    n.append(...kids.filter(k => k !== null && k !== undefined));
+    return n;
+  };
+  const say = (where, text, kind) => $(where).replaceChildren(text ? el('p', { class: 'msg ' + (kind || '') }, text) : '');
+  let data = { tables: [], relationships: [] }, editing = null;
+
+  async function api(path, options = {}) {
+    const res = await fetch(path, { credentials: 'same-origin', ...options });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || res.statusText);
+    return body;
+  }
+
+  async function load() {
+    try { data = await api('/api/data'); }
+    catch (e) { say('upload-msg', e.message, 'bad'); $('form').hidden = true; return; }
+    draw();
+  }
+
+  function draw() {
+    const tables = data.tables.filter(t => t.kind === 'table');
+    $('m-table').replaceChildren(...tables.map(t => el('option', {}, t.name)));
+    if (!data.tables.length) {
+      $('model').replaceChildren(el('p', { class: 'empty' },
+        'No data yet. Add a file above: a sales export, a list of customers, a budget sheet. ' +
+        'Add related files together so they are linked to each other.'));
+      return;
+    }
+    const out = [el('h2', {}, `Tables (${data.tables.length})`)];
+    for (const t of data.tables) {
+      if (t.kind !== 'table') {
+        out.push(el('div', { class: 'table' }, el('b', {}, t.name), ' ',
+          el('span', { class: 'meta' }, `calculation group: ${t.items.join(', ')}`)));
+        continue;
+      }
+      const meta = [t.rows == null ? 'source not readable' : `${t.rows.toLocaleString()} rows`,
+        t.file || t.relation, t.key ? `key ${t.key}` : null].filter(Boolean).join(', ');
+      const box = el('details', { class: 'table', open: '' },
+        el('summary', {}, el('b', {}, t.name), el('span', { class: 'meta' }, meta)),
+        t.description ? el('p', { class: 'meta' }, t.description) : null,
+        el('div', { class: 'cols' }, ...t.columns.map(c => el('span', {}, c.name, ' ', el('em', {}, c.calculated ? 'calculated' : c.type)))));
+      for (const m of t.measures) {
+        box.append(el('button', { type: 'button', class: 'measure', 'aria-pressed': String(editing === m.name),
+          onclick: () => edit(t.name, m) }, m.name, el('code', {}, m.expression.replace(/\s+/g, ' '))));
+      }
+      if (!t.measures.length) box.append(el('p', { class: 'meta' }, 'No measures on this table.'));
+      out.push(box);
+    }
+    if (data.relationships.length) {
+      out.push(el('h2', {}, 'Relationships'), el('ul', { class: 'rels' }, ...data.relationships.map(r =>
+        el('li', { class: r.active ? '' : 'off' }, `${r.from} to ${r.to}`, r.active ? '' : ' (inactive)'))));
+    }
+    $('model').replaceChildren(...out);
+  }
+
+  function edit(table, m) {
+    editing = m ? m.name : null;
+    $('editor-title').textContent = m ? `Change [${m.name}]` : 'New measure';
+    $('m-name').value = m ? m.name : '';
+    $('m-table').value = table || $('m-table').value;
+    $('m-expr').value = m ? m.expression : '';
+    $('m-desc').value = m ? (m.description || '') : '';
+    const fmt = m ? (m.format || '') : '';
+    if (fmt && ![...$('m-format').options].some(o => o.value === fmt)) $('m-format').append(el('option', {}, fmt));
+    $('m-format').value = fmt;
+    $('m-folder').value = m ? (m.folder || '') : '';
+    $('delete').hidden = !m;
+    say('form-msg', '');
+    draw();
+    $('m-name').focus();
+  }
+
+  const fields = () => ({ table: $('m-table').value, name: $('m-name').value.trim(), expression: $('m-expr').value,
+    description: $('m-desc').value.trim(), format: $('m-format').value, folder: $('m-folder').value.trim(),
+    original: editing });
+  const post = (path, body) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+  $('preview').addEventListener('click', async () => {
+    try {
+      const r = await post('/api/measures/preview', { expression: $('m-expr').value });
+      say('form-msg', 'Total over all data: ' + (r.value == null ? '(blank)' : Number.isFinite(r.value) ? r.value.toLocaleString() : r.value), 'ok');
+    } catch (e) { say('form-msg', e.message, 'bad'); }
+  });
+  $('form').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    $('save').disabled = true;
+    try {
+      const r = await post('/api/measures', fields());
+      editing = r.saved;
+      await load();
+      edit(r.table, data.tables.flatMap(t => t.measures || []).find(m => m.name === r.saved));
+      say('form-msg', `Saved [${r.saved}]. It is in the model file, ready to commit.`, 'ok');
+    } catch (e) { say('form-msg', e.message, 'bad'); }
+    $('save').disabled = false;
+  });
+  $('new').addEventListener('click', () => edit($('m-table').value, null));
+  $('delete').addEventListener('click', async () => {
+    if (!editing) return;
+    try {
+      await post('/api/measures/delete', { name: editing });
+      const gone = editing;
+      editing = null;
+      await load();
+      edit($('m-table').value, null);
+      say('form-msg', `Deleted [${gone}].`, 'ok');
+    } catch (e) { say('form-msg', e.message, 'bad'); }
+  });
+
+  async function upload(files) {
+    const done = [];
+    for (const f of files) {
+      say('upload-msg', [...done, `Adding ${f.name}…`].join('\n'));
+      try {
+        const r = await api('/api/data/upload?name=' + encodeURIComponent(f.name), { method: 'POST', body: f });
+        const lines = r.tables.map(t => `Added '${t.name}': ${t.rows.toLocaleString()} rows, ${t.columns.length} columns.`);
+        if (r.relationships.length) lines.push('Linked: ' + r.relationships.join('; ') + '.');
+        if (r.measures.length) lines.push('Starter measures: ' + r.measures.map(m => `[${m}]`).join(', ') + '.');
+        lines.push(...r.notes);
+        done.push(lines.join('\n'));
+        say('upload-msg', done.join('\n\n'), 'ok');
+      } catch (e) {
+        say('upload-msg', [...done, `${f.name} was not added: ${e.message}`].join('\n\n'), 'bad');
+        return load();
+      }
+    }
+    load();
+  }
+  $('pick').addEventListener('click', () => $('files').click());
+  $('files').addEventListener('change', () => upload([...$('files').files]));
+  const drop = $('drop');
+  drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); upload([...e.dataTransfer.files]); });
+  load();
+})();
+</script>
+</body>
+</html>

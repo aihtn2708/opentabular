@@ -250,6 +250,12 @@ class Project:
                     issues.append(Issue(
                         "info", where, "no description (/// comment); AI clients rely on descriptions"
                     ))
+        from . import dashboards
+
+        found, broken = dashboards.load_all(self.root)
+        issues += [Issue("error", "dashboard", e) for e in broken]
+        for dash in found:
+            issues += [Issue("error", "dashboard", e) for e in dashboards.check(self, dash)]
         if check_sources:
             engine = self.engine()
             for table in self.model.tables.values():

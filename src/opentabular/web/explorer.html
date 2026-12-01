@@ -43,6 +43,16 @@
   #chart { margin:22px 0 8px; } #table { margin-top:14px; }
   .tiles { display:grid; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); gap:20px 28px; margin:22px 0; }
   nav a { color:inherit; margin-right:12px; }
+  .top { display:flex; gap:14px; margin:0 0 14px; font-size:13px; }
+  .top a { color:var(--ink-2); text-decoration:none; } .top a[aria-current] { color:var(--ink); font-weight:600; }
+  .ask { display:flex; gap:8px; max-width:720px; margin:0 0 4px; }
+  .ask input { flex:1; font-size:15px; padding:9px 12px; }
+  .ask button { font:inherit; border:1px solid var(--pick-edge); background:var(--pick-edge); color:#fff; border-radius:7px; padding:8px 16px; cursor:pointer; }
+  #ask-read { min-height:1.4em; margin:0 0 10px; }
+  .save { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:12px 0 0; }
+  .save select, .save input { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--rule); border-radius:7px; padding:6px 8px; }
+  .save button { font:inherit; border:1px solid var(--rule); background:var(--bg); color:var(--ink); border-radius:7px; padding:6px 12px; cursor:pointer; }
+  .save .done { color:var(--ink-2); }
   @media (max-width: 1000px) { .shell { grid-template-columns:1fr; }
     aside, .working { position:static; max-height:none; border:0; border-bottom:1px solid var(--rule); } }
 </style>
@@ -50,6 +60,7 @@
 <body>
 <div class="shell">
   <aside>
+    <nav class="top" aria-label="Pages"><a href="/" aria-current="page">Explore</a><a href="/dashboards">Dashboards</a><a href="/data" id="nav-data" hidden>Data</a></nav>
     <h1 id="model-name">OpenTabular</h1>
     <p class="sub">Pick measures, then the columns to break them down by.</p>
     <input type="search" id="find" placeholder="Find a measure or column" aria-label="Find a measure or column">
@@ -57,12 +68,25 @@
     <nav id="apps"></nav>
   </aside>
   <main>
+    <form class="ask" id="ask-form">
+      <input type="search" id="ask" placeholder="Ask a question, for example: top 5 products by sales in 2024"
+        aria-label="Ask a question about the data" autocomplete="off">
+      <button type="submit">Ask</button>
+    </form>
+    <p class="hint" id="ask-read" aria-live="polite"></p>
     <div class="bar" id="selection" aria-live="polite"></div>
     <form class="filter" id="filter-form">
       <input type="text" id="filter" placeholder="Filter, for example 'Date'[Year] = 2024" aria-label="Add a filter">
       <button type="submit">Add filter</button>
     </form>
     <p class="hint">A filter is a condition on one column, written as in DAX.</p>
+    <div class="save" id="save" hidden>
+      <label for="save-to" class="hint" style="margin:0">Add this view to</label>
+      <select id="save-to"></select>
+      <input id="save-new" placeholder="Name of the new dashboard" hidden aria-label="Name of the new dashboard">
+      <button type="button" id="save-go">Add to dashboard</button>
+      <span class="done" id="save-done" aria-live="polite"></span>
+    </div>
     <div id="notice"></div>
     <div id="tiles" class="tiles"></div>
     <div id="chart"></div>
@@ -84,7 +108,7 @@
     n.append(...kids.filter(k => k !== null));
     return n;
   };
-  const state = { measures: [], groupBy: [], filters: [] };
+  const state = { measures: [], groupBy: [], filters: [], orderBy: [], limit: [] };
   const params = new URLSearchParams(location.hash.slice(1));
   for (const key of Object.keys(state)) state[key] = params.getAll(key);
 
@@ -98,6 +122,12 @@
     document.querySelector('aside .sub').textContent =
       `Viewing as ${model.viewer.name || 'a viewer'} (${roles}). Rows outside that access are hidden.`;
   }
+  if (model.can_edit) $('nav-data').hidden = false;
+  if (!model.tables.length) {
+    $('chart').replaceChildren(el('p', { class: 'empty' }, 'This model has no data yet. ',
+      model.can_edit ? el('a', { href: '/data' }, 'Add your files') : 'Ask its owner to add data', ' to start.'));
+    return;
+  }
   if (model.apps.length) {
     $('apps').replaceChildren(el('h2', {}, 'Data apps'), ...model.apps.map(a => el('a', { href: '/apps/' + a }, a)));
   }
@@ -105,6 +135,7 @@
   const short = ref => ref.replace(/^'([^']+)'\[(.+)\]$/, '$2');
 
   function toggle(list, value) {
+    state.orderBy = []; state.limit = []; $('ask-read').textContent = '';
     const i = list.indexOf(value);
     i < 0 ? list.push(value) : list.splice(i, 1);
     update();
@@ -159,7 +190,8 @@
     let result;
     try {
       result = await otab.query({ measures: state.measures, groupBy: state.groupBy, filters: state.filters,
-        orderBy: one && !timeline ? [state.measures[0] + ' desc'] : [], limit: 500 });
+        orderBy: state.orderBy.length ? state.orderBy : one && !timeline ? [state.measures[0] + ' desc'] : [],
+        limit: state.limit.length ? Math.min(500, +state.limit[0]) : 500 });
     } catch (e) {
       if (mine === ticket) $('notice').replaceChildren(el('p', { class: 'notice' }, e.message));
       return;
@@ -184,14 +216,79 @@
     if (measures.length) otab.inspect($('inspect'), result);
   }
 
+  // ---- add the current view to a dashboard (editors) ----------------------
+  let boards = null;
+  async function drawSave() {
+    $('save').hidden = !model.can_edit || !state.measures.length;
+    if ($('save').hidden) return;
+    if (!boards) {
+      try { boards = (await (await fetch('/api/dashboards')).json()).dashboards || []; } catch { boards = []; }
+      $('save-to').replaceChildren(...boards.map(b => el('option', { value: b.name }, b.title)),
+        el('option', { value: '' }, 'A new dashboard'));
+      $('save-new').hidden = $('save-to').value !== '';
+    }
+  }
+  $('save-to').addEventListener('change', () => { $('save-new').hidden = $('save-to').value !== ''; });
+  $('save-go').addEventListener('click', async () => {
+    const by = state.groupBy;
+    const tile = { measures: [...state.measures] };
+    if (!by.length) tile.type = 'number';
+    else if (by.length === 1 && temporal(by[0])) Object.assign(tile, { type: 'line', group_by: [...by], order_by: [by[0]] });
+    else if (by.length === 1) Object.assign(tile, { type: 'bar', group_by: [...by], order_by: [state.measures[0] + ' desc'] });
+    else Object.assign(tile, { type: 'table', group_by: [...by], order_by: [state.measures[0] + ' desc'] });
+    if (state.filters.length) tile.filters = [...state.filters];
+    if (state.orderBy.length && by.length) tile.order_by = [...state.orderBy];
+    if (state.limit.length) tile.limit = +state.limit[0];
+    let name = $('save-to').value, spec;
+    const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(async r => { const d = await r.json(); if (!r.ok) throw new Error(d.error || r.statusText); return d; });
+    try {
+      if (name) {
+        const r = await fetch('/api/dashboards/' + encodeURIComponent(name));
+        spec = await r.json();
+        if (!r.ok) throw new Error(spec.error);
+        delete spec.name;
+      } else {
+        const title = $('save-new').value.trim();
+        if (!title) { $('save-done').textContent = 'Name the new dashboard first.'; return; }
+        name = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'dashboard';
+        spec = { title, tiles: [] };
+      }
+      spec.tiles.push(tile);
+      await post('/api/dashboards/' + encodeURIComponent(name), { dashboard: spec, original: $('save-to').value || null });
+      boards = null;
+      $('save-done').replaceChildren('Added. ', el('a', { href: '/dashboards/' + encodeURIComponent(name) }, 'Open ' + spec.title));
+      drawSave();
+    } catch (e) { $('save-done').textContent = e.message; }
+  });
+
   function update() {
     const p = new URLSearchParams();
     for (const [k, list] of Object.entries(state)) list.forEach(v => p.append(k, v));
     history.replaceState(null, '', '#' + p.toString());
-    drawCatalogue(); drawSelection(); run();
+    drawCatalogue(); drawSelection(); run(); drawSave();
+    $('save-done').textContent = '';
   }
 
   $('find').addEventListener('input', drawCatalogue);
+  if (model.ask && model.ask.engine === 'ai') $('ask').placeholder = `Ask a question (answered with ${model.ask.model})`;
+  $('ask-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const question = $('ask').value.trim();
+    if (!question) return;
+    $('ask-read').textContent = 'Reading the question…';
+    try {
+      const res = await fetch('/api/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question }) });
+      const out = await res.json();
+      if (!res.ok) throw new Error(out.error || res.statusText);
+      Object.assign(state, { measures: out.query.measures, groupBy: out.query.group_by, filters: out.query.filters,
+        orderBy: out.query.order_by, limit: out.query.limit ? [String(out.query.limit)] : [] });
+      update();
+      $('ask-read').textContent = 'Read as: ' + out.understood + '.' + (out.explanation ? ' ' + out.explanation : '')
+        + (out.notes.length ? ' ' + out.notes.join(' ') : '');
+    } catch (err) { $('ask-read').textContent = err.message; }
+  });
   $('filter-form').addEventListener('submit', e => {
     e.preventDefault();
     const text = $('filter').value.trim();
