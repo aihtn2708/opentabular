@@ -37,6 +37,8 @@ def to_postgres(project: Project, schema: str, tmp_path_factory) -> Project:
         pg.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
         pg.execute(f'CREATE SCHEMA "{schema}"')
         for table in project.model.tables.values():
+            if table.is_calc_group:
+                continue
             file = project.root / config["sources"][table.name]
             name = table.entity_name or table.name
             rel = duckdb.sql(f"SELECT * FROM read_csv_auto('{file}')")
@@ -112,6 +114,30 @@ def test_filters_ad_hoc_measures_and_security_match(tiny, pg_tiny):
         Query(["X = SELECTEDVALUE(Product[Category], \"many\")", "H = HASONEVALUE(Product[Color])"], ["Product[Name]"]),
         Query(["X = DIVIDE([Total], [Qty])", "Y = [Total] / [Qty]", "Z = ROUND([Total] / 7, 2)"], ["Product[Category]"]),
         Query([], ["Product[Category]", "Product[Color]"]),
+        Query(["X = CALCULATE([Total], FILTER(VALUES(Product[Name]), [Total] > 500))"], ["'Date'[Year]"]),
+        Query(["X = CALCULATE([Total], TOPN(2, VALUES(Product[Name]), [Total]))"], ["'Date'[Year]"]),
+        Query(["X = CALCULATE([Total], FILTER(ALL(Product[Name]), [Total] > 500))"], ["Product[Name]"],
+              ['Product[Category] IN {"Bikes", "Parts"}']),
+        Query(["X = CALCULATE([Qty], FILTER(Sales, [Total] >= 300))"]),
+        Query(["Goal", "X = CALCULATE([Total], TREATAS(VALUES(Target[Channel]), Sales[Channel]))"], ["Target[Channel]"]),
+        Query(["X = CALCULATE([LY], FILTER(VALUES(Product[Name]), [Total] > 500))"], ["'Date'[Year]"]),
+        Query(["X = VAR t = [Total] RETURN MAXX(VALUES(Product[Category]), DIVIDE([Total], t))"], ["'Date'[Year]"]),
+        Query(["X = VAR avg = [Avg Qty] RETURN COUNTROWS(FILTER(Sales, Sales[Qty] > avg))"], ["'Date'[Year]"]),
+        Query(["X = SUMX(Sales, [Total])", "Y = AVERAGEX(Sales, [Qty])"], ["Product[Category]"]),
+        Query(["X = SUMX(VALUES('Date'[Year]), CALCULATE([Total], FILTER(VALUES(Product[Name]), [Total] > 250)))"]),
+        Query(["X = CALCULATE([Total], ALLSELECTED(Product))", "Y = MAXX(ALLSELECTED(Product[Name]), [Total])"],
+              ["Product[Name]"], ['Product[Color] = "Red"']),
+        Query(['X = SUMX(ADDCOLUMNS(VALUES(Product[Category]), "@t", [Total]), [@t] * 2)',
+               "Y = MAXX(CROSSJOIN(VALUES(Product[Color]), VALUES('Date'[Year])), [Total])"]),
+        Query(['X = CONCATENATEX(VALUES(Product[Name]), Product[Name], ", ")',
+               'Y = CONCATENATEX(TOPN(2, VALUES(Product[Name]), [Total]), Product[Name], "|", [Total], DESC)',
+               'Z = CONCATENATEX(Product, Product[Color], "")'], ["'Date'[Year]"]),
+        Query(["X = CLOSINGBALANCEMONTH([Total], 'Date'[Date])", "Y = CALCULATE([Total], STARTOFMONTH('Date'[Date]))",
+               "F = FIRSTDATE('Date'[Date])", "E = ENDOFMONTH('Date'[Date])", "S = STARTOFQUARTER('Date'[Date])"],
+              ["'Date'[Year]", "'Date'[MonthNo]"]),
+        Query(["Total", "Qty", "X = [Total] + [Qty]"], ["'Date'[Year]", "'Time Calc'[Item]"]),
+        Query(["Total"], ["'Time Calc'[Ordinal]"]),
+        Query(["YoY %"], ["'Date'[Year]"], ["'Time Calc'[Item] = \"Double\""]),
     ]
     for q in cases:
         assert_same(tiny, pg_tiny, q)
@@ -127,12 +153,12 @@ def test_filters_ad_hoc_measures_and_security_match(tiny, pg_tiny):
     (["Customer[Country]", "Product[Product]"], ['Sales[Channel] = "Online"']),
 ])
 def test_every_example_measure_matches_duckdb(sales, pg_sales, group_by, filters):
-    names = [m.name for m in sales.model.all_measures() if m.name != "Top Product Names"]
+    names = [m.name for m in sales.model.all_measures() if m.name != "Previous Product Sales"]
     assert_same(sales, pg_sales, Query(names, group_by, filters))
 
 
 def test_dax_query_source_check_and_metric_tests_on_postgres(pg_sales, pg_tiny):
-    from opentabular.testing import run_tests
+    from opentabular.metric_tests import run_tests
 
     rows = pg_tiny.run_dax('EVALUATE SUMMARIZECOLUMNS(Product[Category], "T", [Total]) ORDER BY [T] DESC', True).records()
     assert [r["[T]"] for r in rows] == [1500, 150, 50]

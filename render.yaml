@@ -11,3 +11,5 @@ services:
         generateValue: true   # read it afterwards under Environment in the dashboard
       - key: OTAB_USER
         value: otab
+      - key: OTAB_EXAMPLE      # the image starts empty; fill it with the example model
+        value: sales

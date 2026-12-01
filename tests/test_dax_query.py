@@ -52,6 +52,15 @@ def test_row_values_constructor_define_order_and_topn(tiny):
     assert calc == [{"[T]": 1500}]
 
 
+def test_query_filters_are_evaluated_outside_the_grouping(tiny):
+    # The names are chosen on the grand total (A 600, B 900), then every year is shown.
+    rows = dax(tiny, """EVALUATE SUMMARIZECOLUMNS('Date'[Year],
+                        FILTER(VALUES(Product[Name]), [Total] > 500), "T", [Total])""")
+    assert rows == [{"Date[Year]": 2023, "[T]": 600}, {"Date[Year]": 2024, "[T]": 900}]
+    rows = dax(tiny, 'EVALUATE SUMMARIZECOLUMNS(Product[Category], TOPN(1, VALUES(Product[Name]), [Total]), "T", [Total])')
+    assert rows == [{"Product[Category]": "Bikes", "[T]": 900}]
+
+
 def test_governed_mode_allows_model_measures_only(tiny):
     result = tiny.run_dax('EVALUATE SUMMARIZECOLUMNS(Product[Category], "Revenue", [Total])', False)
     assert result.meta[1].trust == "governed" and result.rows[0] == ("Bikes", 1500)

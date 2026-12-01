@@ -1,0 +1,114 @@
+# OpenTabular on Kubernetes: one replica with its project on a persistent volume.
+#
+#   kubectl create namespace opentabular
+#   kubectl -n opentabular create secret generic opentabular --from-literal=OTAB_PASSWORD="$(openssl rand -base64 24)"
+#   kubectl -n opentabular apply -f opentabular.yaml
+#
+# Build the image and push it to a registry your cluster can pull from, then
+# set it below. The project is files on one volume, so run exactly one replica
+# (strategy Recreate); for more read capacity, size the pod rather than adding replicas.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: opentabular-project
+  labels: {app.kubernetes.io/name: opentabular}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opentabular
+  labels: {app.kubernetes.io/name: opentabular}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app.kubernetes.io/name: opentabular}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: opentabular}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: opentabular
+          image: registry.example.com/opentabular:0.6.0   # your image
+          imagePullPolicy: IfNotPresent
+          args: ["serve"]
+          ports:
+            - {name: http, containerPort: 7979}
+          env:
+            - {name: OTAB_TRUST_PROXY, value: "1"}
+            - {name: OTAB_GIT_COMMIT, value: "1"}
+            - {name: OTAB_EXAMPLE, value: ""}        # "sales" to start from the example
+            - name: OTAB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: opentabular, key: OTAB_PASSWORD, optional: true}
+            # - {name: OTAB_AI_BASE_URL, value: "http://ollama.ollama.svc:11434/v1"}
+            # - {name: OTAB_AI_MODEL, value: "llama3.1"}
+          volumeMounts:
+            - {name: project, mountPath: /project}
+            - {name: tmp, mountPath: /tmp}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {memory: 2Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+      volumes:
+        - name: project
+          persistentVolumeClaim: {claimName: opentabular-project}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: opentabular
+  labels: {app.kubernetes.io/name: opentabular}
+spec:
+  selector: {app.kubernetes.io/name: opentabular}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+---
+# HTTPS through your ingress controller. The annotations are for ingress-nginx
+# and cert-manager; adapt them to the controller you run.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: opentabular
+  labels: {app.kubernetes.io/name: opentabular}
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 200m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [bi.example.com]
+      secretName: opentabular-tls
+  rules:
+    - host: bi.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: opentabular, port: {name: http}}
