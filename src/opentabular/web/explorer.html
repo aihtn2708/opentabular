@@ -43,6 +43,12 @@
   #chart { margin:22px 0 8px; } #table { margin-top:14px; }
   .tiles { display:grid; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); gap:20px 28px; margin:22px 0; }
   nav a { color:inherit; margin-right:12px; }
+  .top { display:flex; gap:14px; margin:0 0 14px; font-size:13px; }
+  .top a { color:var(--ink-2); text-decoration:none; } .top a[aria-current] { color:var(--ink); font-weight:600; }
+  .save { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:12px 0 0; }
+  .save select, .save input { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--rule); border-radius:7px; padding:6px 8px; }
+  .save button { font:inherit; border:1px solid var(--rule); background:var(--bg); color:var(--ink); border-radius:7px; padding:6px 12px; cursor:pointer; }
+  .save .done { color:var(--ink-2); }
   @media (max-width: 1000px) { .shell { grid-template-columns:1fr; }
     aside, .working { position:static; max-height:none; border:0; border-bottom:1px solid var(--rule); } }
 </style>
@@ -50,6 +56,7 @@
 <body>
 <div class="shell">
   <aside>
+    <nav class="top" aria-label="Pages"><a href="/" aria-current="page">Explore</a><a href="/dashboards">Dashboards</a><a href="/data" id="nav-data" hidden>Data</a></nav>
     <h1 id="model-name">OpenTabular</h1>
     <p class="sub">Pick measures, then the columns to break them down by.</p>
     <input type="search" id="find" placeholder="Find a measure or column" aria-label="Find a measure or column">
@@ -63,6 +70,13 @@
       <button type="submit">Add filter</button>
     </form>
     <p class="hint">A filter is a condition on one column, written as in DAX.</p>
+    <div class="save" id="save" hidden>
+      <label for="save-to" class="hint" style="margin:0">Add this view to</label>
+      <select id="save-to"></select>
+      <input id="save-new" placeholder="Name of the new dashboard" hidden aria-label="Name of the new dashboard">
+      <button type="button" id="save-go">Add to dashboard</button>
+      <span class="done" id="save-done" aria-live="polite"></span>
+    </div>
     <div id="notice"></div>
     <div id="tiles" class="tiles"></div>
     <div id="chart"></div>
@@ -97,6 +111,12 @@
     const roles = model.viewer.roles.length ? model.viewer.roles.join(', ') : 'no role';
     document.querySelector('aside .sub').textContent =
       `Viewing as ${model.viewer.name || 'a viewer'} (${roles}). Rows outside that access are hidden.`;
+  }
+  if (model.can_edit) $('nav-data').hidden = false;
+  if (!model.tables.length) {
+    $('chart').replaceChildren(el('p', { class: 'empty' }, 'This model has no data yet. ',
+      model.can_edit ? el('a', { href: '/data' }, 'Add your files') : 'Ask its owner to add data', ' to start.'));
+    return;
   }
   if (model.apps.length) {
     $('apps').replaceChildren(el('h2', {}, 'Data apps'), ...model.apps.map(a => el('a', { href: '/apps/' + a }, a)));
@@ -184,11 +204,56 @@
     if (measures.length) otab.inspect($('inspect'), result);
   }
 
+  // ---- add the current view to a dashboard (editors) ----------------------
+  let boards = null;
+  async function drawSave() {
+    $('save').hidden = !model.can_edit || !state.measures.length;
+    if ($('save').hidden) return;
+    if (!boards) {
+      try { boards = (await (await fetch('/api/dashboards')).json()).dashboards || []; } catch { boards = []; }
+      $('save-to').replaceChildren(...boards.map(b => el('option', { value: b.name }, b.title)),
+        el('option', { value: '' }, 'A new dashboard'));
+      $('save-new').hidden = $('save-to').value !== '';
+    }
+  }
+  $('save-to').addEventListener('change', () => { $('save-new').hidden = $('save-to').value !== ''; });
+  $('save-go').addEventListener('click', async () => {
+    const by = state.groupBy;
+    const tile = { measures: [...state.measures] };
+    if (!by.length) tile.type = 'number';
+    else if (by.length === 1 && temporal(by[0])) Object.assign(tile, { type: 'line', group_by: [...by], order_by: [by[0]] });
+    else if (by.length === 1) Object.assign(tile, { type: 'bar', group_by: [...by], order_by: [state.measures[0] + ' desc'] });
+    else Object.assign(tile, { type: 'table', group_by: [...by], order_by: [state.measures[0] + ' desc'] });
+    if (state.filters.length) tile.filters = [...state.filters];
+    let name = $('save-to').value, spec;
+    const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(async r => { const d = await r.json(); if (!r.ok) throw new Error(d.error || r.statusText); return d; });
+    try {
+      if (name) {
+        const r = await fetch('/api/dashboards/' + encodeURIComponent(name));
+        spec = await r.json();
+        if (!r.ok) throw new Error(spec.error);
+        delete spec.name;
+      } else {
+        const title = $('save-new').value.trim();
+        if (!title) { $('save-done').textContent = 'Name the new dashboard first.'; return; }
+        name = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'dashboard';
+        spec = { title, tiles: [] };
+      }
+      spec.tiles.push(tile);
+      await post('/api/dashboards/' + encodeURIComponent(name), { dashboard: spec, original: $('save-to').value || null });
+      boards = null;
+      $('save-done').replaceChildren('Added. ', el('a', { href: '/dashboards/' + encodeURIComponent(name) }, 'Open ' + spec.title));
+      drawSave();
+    } catch (e) { $('save-done').textContent = e.message; }
+  });
+
   function update() {
     const p = new URLSearchParams();
     for (const [k, list] of Object.entries(state)) list.forEach(v => p.append(k, v));
     history.replaceState(null, '', '#' + p.toString());
-    drawCatalogue(); drawSelection(); run();
+    drawCatalogue(); drawSelection(); run(); drawSave();
+    $('save-done').textContent = '';
   }
 
   $('find').addEventListener('input', drawCatalogue);

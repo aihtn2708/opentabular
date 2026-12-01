@@ -1,0 +1,59 @@
+# Dashboard: tiles name measures from the model. Edit here or in the browser.
+title: Sales overview
+description: Revenue, margin and volume for the sales team. Click a bar or a row to filter the page.
+filters:
+- '''Date''[Year]'
+- Product[Category]
+- Customer[Country]
+tiles:
+- title: Revenue
+  type: number
+  measures:
+  - Total Sales
+- title: Gross margin
+  type: number
+  measures:
+  - Gross Margin %
+- title: Orders
+  type: number
+  measures:
+  - Orders
+- title: Customers
+  type: number
+  measures:
+  - Customers
+- title: Revenue by month
+  type: line
+  measures:
+  - Total Sales
+  group_by:
+  - '''Date''[Year Month]'
+  width: 4
+- title: Revenue by category
+  type: bar
+  measures:
+  - Total Sales
+  group_by:
+  - Product[Category]
+  order_by:
+  - Total Sales desc
+- title: Revenue by country
+  type: bar
+  measures:
+  - Total Sales
+  group_by:
+  - Customer[Country]
+  order_by:
+  - Total Sales desc
+- title: Top products
+  type: table
+  measures:
+  - Total Sales
+  - Gross Margin %
+  - Orders
+  group_by:
+  - Product[Product]
+  order_by:
+  - Total Sales desc
+  limit: 10
+  width: 4

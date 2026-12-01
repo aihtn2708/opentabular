@@ -8,6 +8,13 @@
     POST /api/dax              run DAX queries: {"queries": [{"query": "EVALUATE ..."}]}
     GET  /api/measures/<name>  definition, owner, trust level and lineage
     GET  /api/search?q=...     find measures and columns
+    GET  /dashboards[/<name>]  no-code dashboards: view, filter, build (building: editors)
+    GET  /api/dashboards       the dashboards in dashboards/*.yml
+    GET  /api/dashboards/<n>   one dashboard's definition
+    POST /api/dashboards/<n>/run   every tile's rows: {"filters": ["Product[Category] IN {\"Bikes\"}"]}
+    POST /api/dashboards/<n>   save a dashboard: {"dashboard": {...}, "original": "<old name>"} (editors)
+    POST /api/dashboards/<n>/delete  delete a dashboard (editors)
+    GET  /api/values?column=Product[Category]   a column's values, for a slicer
     GET  /data                 add data and edit measures (editors)
     GET  /api/data             tables, files, row counts and measures (editors)
     POST /api/data/upload?name=sales.csv   add a CSV, Excel or Parquet file (editors)
@@ -47,6 +54,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .compiler import CompileError, Query
+from . import dashboards
 from .editing import ChangeRefused, can_edit, data_summary, preview_measure, remove_measure, save_measure, save_upload
 from .project import Project, ProjectError
 from .security import Identity, SecurityError, load_users, verify_password
@@ -198,6 +206,8 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                     self._json(fn(holder.get()))
             except CompileError as e:
                 self._json({"error": str(e), "kind": type(e).__name__}, 400)
+            except dashboards.DashboardError as e:
+                self._json({"error": str(e), "kind": "dashboard"}, 400)
             except ChangeRefused as e:
                 self._json({"error": str(e), "kind": "refused"}, 400)
             except (ProjectError, TmdlError, SecurityError) as e:
@@ -215,6 +225,22 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                 return
             if path in ("/", "/index.html"):
                 return self._send(200, _asset("explorer.html"), "text/html; charset=utf-8")
+            if path == "/dashboards" or (path.startswith("/dashboards/") and _APP_NAME.match(path[12:])):
+                return self._send(200, _asset("dashboards.html"), "text/html; charset=utf-8")
+            if path == "/api/dashboards":
+                def listing(p: Project) -> dict:
+                    found, errors = dashboards.load_all(p.root)
+                    return {"dashboards": [{"name": d.slug, "title": d.title, "description": d.description,
+                                            "tiles": len(d.tiles)} for d in found], "errors": errors}
+                return self._guarded(listing)
+            if path.startswith("/api/dashboards/"):
+                slug = path[len("/api/dashboards/"):]
+                return self._guarded(lambda p: {"name": slug, **dashboards.load(p.root, slug).as_dict()})
+            if path == "/api/values":
+                column = (parse_qs(url.query).get("column") or [""])[0]
+                who = self.identity
+                return self._guarded(lambda p: {"column": column, "values": [
+                    _jsonable(v) for v in dashboards.values(p, column, who)]})
             if path in ("/data", "/data/"):
                 return self._send(200, _asset("data.html"), "text/html; charset=utf-8")
             if path == "/api/data":
@@ -285,11 +311,44 @@ def make_handler(holder: ProjectHolder, allow_adhoc: bool, user: str = "otab", p
                                                               bool(body.get("force"))))
             return self._guarded(lambda p: preview_measure(p, str(body.get("expression") or ""), who))
 
+        def _dashboard(self, rest: str) -> None:
+            slug, _, action = rest.partition("/")
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                if not isinstance(body, dict):
+                    raise ValueError("expected a JSON object")
+            except ValueError as e:
+                return self._json({"error": f"bad request: {e}", "kind": "request"}, 400)
+            who = self.identity
+            if action == "run":
+                filters = body.get("filters") or []
+                if not isinstance(filters, list) or not all(isinstance(f, str) for f in filters):
+                    return self._json({"error": "bad request: filters must be a list of strings"}, 400)
+
+                def run(p: Project) -> dict:
+                    tiles = dashboards.run(p, dashboards.load(p.root, slug), filters, who, MAX_ROWS)
+                    for t in tiles:
+                        if "rows" in t:
+                            t["rows"] = [[_jsonable(v) for v in r] for r in t["rows"]]
+                    return {"tiles": tiles}
+                return self._guarded(run)
+            if not self._may_edit():
+                return
+            if action == "delete":
+                return self._guarded(lambda p: (dashboards.delete(p.root, slug), {"deleted": slug})[1])
+            if action:
+                return self._json({"error": "not found"}, 404)
+            spec, original = body.get("dashboard"), body.get("original")
+            return self._guarded(lambda p: {"saved": dashboards.save(p, slug, spec, original).slug})
+
         def do_POST(self) -> None:  # noqa: N802
             if not self._authorised():
                 return
             url = urlparse(self.path)
             route = url.path
+            if route.startswith("/api/dashboards/"):
+                return self._dashboard(route[len("/api/dashboards/"):])
             if route in ("/api/data/upload", "/api/measures", "/api/measures/delete", "/api/measures/preview"):
                 return self._edit(route, parse_qs(url.query))
             if route not in ("/api/query", "/api/dax"):

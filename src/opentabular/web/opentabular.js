@@ -102,10 +102,11 @@
   const measuresOf = r => r.columns.map((c, i) => ({ ...c, i })).filter(c => c.kind === 'measure');
   const dimsOf = r => r.columns.map((c, i) => ({ ...c, i })).filter(c => c.kind === 'dimension');
   const seriesColor = i => `var(--otab-series-${(i % 8) + 1})`;
+  const isSel = (opts, v) => Array.isArray(opts.selected) ? opts.selected.includes(v) : opts.selected !== undefined && opts.selected === v;
   const pick = (cols, name) => name ? cols.find(c => c.name === name) : cols[0];
 
   // ---- table ---------------------------------------------------------------
-  function table(el, result) {
+  function table(el, result, opts = {}) {
     const head = h('tr', {}, result.columns.map(c =>
       h('th', { class: c.kind === 'measure' ? 'otab-num' : '', scope: 'col' }, c.name)));
     const body = result.rows.map(row => h('tr', {}, row.map((v, i) => {
@@ -113,6 +114,15 @@
       return h('td', { class: c.kind === 'measure' ? 'otab-num' : '' },
         c.kind === 'measure' ? format(v, c.format) : (v === null ? '(blank)' : String(v)));
     })));
+    const dim = dimsOf(result)[0];
+    if (opts.onSelect && dim) body.forEach((tr, k) => {
+      const r = result.rows[k], go = () => opts.onSelect(r[dim.i], r);
+      tr.classList.add('otab-clickable');
+      tr.tabIndex = 0;
+      if (isSel(opts, r[dim.i])) tr.classList.add('otab-selected');
+      tr.addEventListener('click', go);
+      tr.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+    });
     mount(el, h('div', { class: 'otab-table-wrap' },
       h('table', { class: 'otab-table' }, h('thead', {}, head), h('tbody', {}, body)),
       result.truncated ? h('p', { class: 'otab-note' }, `Showing the first ${result.rows.length} rows.`) : null));
@@ -139,7 +149,7 @@
         row.addEventListener('mouseleave', hideTip);
         if (opts.onSelect) {
           row.classList.add('otab-clickable');
-          if (opts.selected !== undefined && opts.selected === r[dim.i]) row.classList.add('otab-selected');
+          if (isSel(opts, r[dim.i])) row.classList.add('otab-selected');
           const go = () => opts.onSelect(r[dim.i], r);
           row.addEventListener('click', go);
           row.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
@@ -199,10 +209,20 @@
       const cross = s('line', { y1: m.t, y2: H - m.b, class: 'otab-cross', visibility: 'hidden' });
       const dots = series.map((c, k) => s('circle', { r: 4, fill: seriesColor(k), class: 'otab-dot', visibility: 'hidden' }));
       const hit = s('rect', { x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: 'transparent' });
-      hit.addEventListener('mousemove', e => {
+      const indexAt = e => {
         const box = svg.getBoundingClientRect();
         const px = (e.clientX - box.left) * (W / box.width);
-        const i = Math.max(0, Math.min(n - 1, Math.round((px - m.l) / ((W - m.l - m.r) / Math.max(1, n - 1)))));
+        return Math.max(0, Math.min(n - 1, Math.round((px - m.l) / ((W - m.l - m.r) / Math.max(1, n - 1)))));
+      };
+      if (opts.onSelect) {
+        hit.style.cursor = 'pointer';
+        hit.addEventListener('click', e => { const i = indexAt(e); opts.onSelect(rows[i][dim.i], rows[i]); });
+        rows.forEach((r, i) => {
+          if (isSel(opts, r[dim.i])) svg.append(s('line', { x1: X(i), x2: X(i), y1: m.t, y2: H - m.b, class: 'otab-pin' }));
+        });
+      }
+      hit.addEventListener('mousemove', e => {
+        const i = indexAt(e);
         cross.setAttribute('x1', X(i)); cross.setAttribute('x2', X(i)); cross.setAttribute('visibility', 'visible');
         series.forEach((c, k) => {
           const v = rows[i][c.i];
@@ -295,6 +315,8 @@
     padding:4px 6px;border-radius:6px;font-size:13.5px}
   .otab-bar-row:hover,.otab-bar-row.otab-selected{background:var(--otab-panel)}
   .otab-bar-row.otab-clickable{cursor:pointer}
+  .otab-table tr.otab-clickable{cursor:pointer}.otab-table tr.otab-clickable:hover td,.otab-table tr.otab-selected td{background:var(--otab-panel)}
+  .otab-pin{stroke:var(--otab-series-1);stroke-width:1.5;stroke-dasharray:3 3}
   .otab-bar-row:focus-visible{outline:2px solid var(--otab-series-1);outline-offset:1px}
   .otab-bar-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .otab-bar-track{position:relative;height:14px}
