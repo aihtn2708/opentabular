@@ -187,7 +187,11 @@
       }
       const every = Math.ceil(n / Math.max(2, Math.floor((W - m.l - m.r) / 72)));
       rows.forEach((r, i) => {
-        if (i % every === 0) svg.append(s('text', { x: X(i), y: H - 8, 'text-anchor': 'middle', class: 'otab-tick' }, String(r[dim.i])));
+        if (i % every !== 0) return;
+        // A label that would run past the edge of the chart is aligned to that edge instead.
+        const label = String(r[dim.i]), half = label.length * 3.6;
+        const anchor = X(i) - half < 0 ? 'start' : X(i) + half > W ? 'end' : 'middle';
+        svg.append(s('text', { x: X(i), y: H - 8, 'text-anchor': anchor, class: 'otab-tick' }, label));
       });
       const ends = [];
       series.forEach((c, k) => {
