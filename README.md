@@ -17,6 +17,13 @@ The same model then serves three purposes:
 
 Every number carries its working: definition, owner, trust level, lineage and the SQL that ran.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.png">
+  <img src="docs/images/dashboard-light.png" alt="A sales dashboard with revenue, margin, orders and customers, a monthly revenue line, revenue by category and country, and top products, filtered to Bikes by clicking its bar.">
+</picture>
+
+*A dashboard built without code. Clicking Bikes filters every other tile.*
+
 > **Status: prototype (0.6).** A documented subset of DAX is compiled (104 functions). It runs on DuckDB and
 > PostgreSQL; Snowflake and BigQuery connections exist but have not been run against live accounts.
 > "OpenTabular" is a working name. The project is not affiliated with Microsoft.
@@ -54,6 +61,8 @@ intelligence works. Starter measures count rows, sum quantities and average pric
 rates. All of it is ordinary TMDL you can edit, review in git, or open in Power BI tooling.
 
 Then, in the browser:
+
+![The Data page: the model's tables, with a DAX measure open for editing and its total previewed before saving.](docs/images/data.png)
 
 - **Data**: tables, row counts, relationships; add and change measures with a DAX editor
   that previews the total and refuses a formula that does not compile.
@@ -164,6 +173,11 @@ Filters are DAX conditions on one column: `-f "'Date'[Year] = 2024"`,
 `mcp` take `--role` and `--user` to run as a viewer with that security role.
 
 ## Explorer and data apps
+
+![The explorer: the question "top 5 products by revenue in 2024" read as Total Sales by Product for 2024, with a bar chart, a table, and the measure's definition, owner and SQL.](docs/images/explore.png)
+
+*A question in plain language becomes a query on the model's own measures. The panel on
+the right shows how each number is calculated.*
 
 ```bash
 otab serve -p examples/sales

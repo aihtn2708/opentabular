@@ -106,7 +106,9 @@
 
   function draw() {
     const tables = data.tables.filter(t => t.kind === 'table');
+    const chosen = $('m-table').value;  // redrawing the list must not change the measure's table
     $('m-table').replaceChildren(...tables.map(t => el('option', {}, t.name)));
+    if (tables.some(t => t.name === chosen)) $('m-table').value = chosen;
     if (!data.tables.length) {
       $('model').replaceChildren(el('p', { class: 'empty' },
         'No data yet. Add a file above: a sales export, a list of customers, a budget sheet. ' +
@@ -157,6 +159,15 @@
     $('m-name').focus();
   }
 
+  // A value as the measure's format shows it: percentages, decimals or whole numbers.
+  function shown(v, fmt) {
+    if (v == null) return '(blank)';
+    if (!Number.isFinite(v)) return String(v);
+    const decimals = ((fmt.split('.')[1] || '').match(/0/g) || []).length;
+    const opts = { minimumFractionDigits: decimals, maximumFractionDigits: fmt ? decimals : 2 };
+    return fmt.includes('%') ? (v * 100).toLocaleString(undefined, opts) + '%' : v.toLocaleString(undefined, opts);
+  }
+
   const fields = () => ({ table: $('m-table').value, name: $('m-name').value.trim(), expression: $('m-expr').value,
     description: $('m-desc').value.trim(), format: $('m-format').value, folder: $('m-folder').value.trim(),
     original: editing });
@@ -165,7 +176,7 @@
   $('preview').addEventListener('click', async () => {
     try {
       const r = await post('/api/measures/preview', { expression: $('m-expr').value });
-      say('form-msg', 'Total over all data: ' + (r.value == null ? '(blank)' : Number.isFinite(r.value) ? r.value.toLocaleString() : r.value), 'ok');
+      say('form-msg', 'Total over all data: ' + shown(r.value, $('m-format').value), 'ok');
     } catch (e) { say('form-msg', e.message, 'bad'); }
   });
   $('form').addEventListener('submit', async ev => {
