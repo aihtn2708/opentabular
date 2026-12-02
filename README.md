@@ -480,6 +480,11 @@ pip install -e ".[dev]"
 pytest
 ```
 
+## Maintainer
+
+OpenTabular is maintained by [@aihtn2708](https://github.com/aihtn2708). Contributions are
+welcome: see [CONTRIBUTING.md](CONTRIBUTING.md), and open an issue or a pull request.
+
 ## Licence
 
 Apache-2.0. DAX, TMDL, Power BI and Microsoft Fabric are Microsoft technologies; this is

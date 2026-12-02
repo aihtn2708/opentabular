@@ -8,6 +8,8 @@ version = "0.6.0"
 description = "An open semantic layer built on TMDL and DAX: analytics as code, compiled to SQL, served to people and AI agents."
 readme = "README.md"
 license = "Apache-2.0"
+authors = [{ name = "aihtn2708", email = "17986030+aihtn2708@users.noreply.github.com" }]
+maintainers = [{ name = "aihtn2708", email = "17986030+aihtn2708@users.noreply.github.com" }]
 requires-python = ">=3.10"
 keywords = ["semantic layer", "DAX", "TMDL", "analytics as code", "MCP", "business intelligence"]
 dependencies = [
@@ -15,6 +17,10 @@ dependencies = [
     "duckdb>=1.0",
     "pyyaml>=6.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/aihtn2708/opentabular"
+Issues = "https://github.com/aihtn2708/opentabular/issues"
 
 [project.optional-dependencies]
 mcp = ["mcp>=1.2"]
