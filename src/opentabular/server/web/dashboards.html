@@ -40,8 +40,13 @@
   .chip { display:inline-flex; align-items:center; gap:4px; background:var(--pick); border-radius:999px; padding:3px 4px 3px 12px; }
   .chip button { border:0; background:none; color:var(--ink-2); padding:1px 7px; border-radius:999px; font-size:15px; line-height:1; }
   /* tiles */
-  .grid { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:16px; }
-  .tile { border:1px solid var(--rule); border-radius:10px; padding:14px 16px 16px; min-width:0; background:var(--bg); }
+  /* 12 columns, rows of 40px: a tile's place is its layout {x, y, w, h}, set as --c, --r, --w, --h */
+  .grid { display:grid; grid-template-columns:repeat(12, minmax(0,1fr)); grid-auto-rows:40px; gap:16px; position:relative; }
+  .tile { grid-column:var(--c) / span var(--w); grid-row:var(--r) / span var(--h); display:flex; flex-direction:column;
+    border:1px solid var(--rule); border-radius:10px; padding:14px 16px 16px; min-width:0; min-height:0; background:var(--bg);
+    position:relative; }
+  .tile .body { flex:1; min-height:0; overflow:auto; }
+  .tile.chart .body { overflow:hidden; }
   .tile h3 { font-size:13px; font-weight:600; margin:0 0 8px; color:var(--ink-2); display:flex; gap:8px; align-items:baseline; }
   .tile h3 span { flex:1; }
   .tile .big { font-size:30px; font-weight:600; letter-spacing:-.02em; font-variant-numeric:tabular-nums; line-height:1.15; }
@@ -49,8 +54,22 @@
   .tile .err { color:var(--danger); font-size:13px; }
   .tile .tools { display:none; gap:2px; }
   .editing .tile .tools { display:flex; }
-  .editing .tile { border-style:dashed; }
-  .w1 { grid-column:span 1; } .w2 { grid-column:span 2; } .w3 { grid-column:span 3; } .w4 { grid-column:span 4; }
+  .editing .tile { border-style:dashed; touch-action:none; }
+  .editing .tile h3 { cursor:grab; user-select:none; }
+  .tile .grip { display:none; border:0; background:none; color:var(--ink-2); padding:0 4px; cursor:grab; font-size:15px; line-height:1; }
+  .editing .tile .grip { display:inline-block; }
+  .tile .resize { display:none; position:absolute; right:2px; bottom:2px; width:18px; height:18px; cursor:nwse-resize;
+    background:linear-gradient(135deg, transparent 50%, var(--ink-2) 50%, var(--ink-2) 58%, transparent 58%, transparent 70%,
+      var(--ink-2) 70%, var(--ink-2) 78%, transparent 78%); border-radius:0 0 8px 0; opacity:.6; }
+  .editing .tile .resize { display:block; }
+  .tile .resize:hover { opacity:1; }
+  .tile.moving { z-index:3; opacity:.92; box-shadow:0 10px 30px rgba(0,0,0,.18); cursor:grabbing; }
+  .tile.moving h3 { cursor:grabbing; }
+  .tile.sizing { z-index:3; justify-self:start; align-self:start; }
+  .placeholder { grid-column:var(--c) / span var(--w); grid-row:var(--r) / span var(--h); border-radius:10px;
+    background:var(--pick); outline:2px dashed var(--pick-edge); outline-offset:-2px; }
+  .grid.editing { background-image:linear-gradient(to right, var(--rule) 1px, transparent 1px);
+    background-size:calc((100% + 16px) / 12) 100%; background-position:-1px 0; }
   .empty { color:var(--ink-2); max-width:56ch; margin:32px 0; }
   .notice { border:1px solid var(--danger); color:var(--danger); border-radius:8px; padding:10px 12px; margin:12px 0; }
   .bar-edit { background:var(--panel); border-radius:10px; padding:14px 16px; margin:0 0 18px; display:grid;
@@ -70,9 +89,15 @@
   .checks input { width:auto; }
   .row2 { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
   .msg { margin:10px 0 0; padding:8px 12px; border-radius:8px; border:1px solid var(--danger); color:var(--danger); white-space:pre-wrap; }
-  @media (max-width: 900px) { .grid { grid-template-columns:1fr 1fr; } .w3, .w4 { grid-column:span 2; }
-    .bar-edit { grid-template-columns:1fr; } }
-  @media (max-width: 560px) { .grid { grid-template-columns:1fr; } .w1, .w2, .w3, .w4 { grid-column:span 1; } }
+  @media (max-width: 900px) { .bar-edit { grid-template-columns:1fr; } }
+  /* Narrow screens: one column, tiles in reading order, each keeping its height. */
+  @media (max-width: 700px) {
+    .grid { grid-template-columns:1fr; }
+    .tile { grid-column:1 / -1; grid-row:auto / span var(--h); order:var(--o); }
+    .grid.editing { background-image:none; }
+    .editing .tile .resize, .editing .tile .grip { display:none; }
+    .editing .tile h3 { cursor:default; }
+  }
 </style>
 </head>
 <body>
@@ -106,9 +131,6 @@
           <option value="column">By the column</option></select></div>
       <div><label for="t-limit">Show at most (rows)</label><input id="t-limit" type="number" min="1" max="5000" placeholder="All"></div>
     </div>
-    <label for="t-width">Width</label>
-    <select id="t-width"><option value="">Automatic</option><option value="1">Quarter</option><option value="2">Half</option>
-      <option value="3">Three quarters</option><option value="4">Full</option></select>
     <div id="t-msg" aria-live="polite"></div>
     <div class="actions" style="margin-top:18px; justify-content:flex-end">
       <button type="button" id="t-cancel">Cancel</button>
@@ -236,13 +258,128 @@
       return box;
     }
 
+    // ---- layout: a 12-column grid with rows of 40px -----------------------
+    // Each tile has {x, y, w, h}. Tiles without one (older dashboards) are put
+    // in the first free space in order; tiles that overlap are pushed down, and
+    // every tile floats up to close gaps above it.
+    const grid = (() => {
+      const COLS = 12, ROW = 40, GAP = 16, MAX_H = 40;
+      const size = t => t.type === 'number' ? { w: 3, h: 3 } : t.type === 'table' ? { w: 6, h: 8 } : { w: 6, h: 7 };
+      const minSize = t => t.type === 'number' ? { w: 2, h: 2 } : { w: 3, h: 4 };
+      const hits = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+      const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+      function arrange(tiles) {
+        const out = tiles.map(t => t.layout ? { ...t.layout } : null);
+        const fixed = out.filter(Boolean);
+        tiles.forEach((t, i) => {
+          if (out[i]) return;
+          const { w, h } = size(t);
+          const width = t.width ? Math.min(COLS, t.width * 3) : w;  // older dashboards: quarters of the page
+          for (let y = 0; ; y++) {
+            const x = [...Array(COLS - width + 1).keys()].find(x => !fixed.some(f => hits({ x, y, w: width, h }, f)));
+            if (x !== undefined) { out[i] = { x, y, w: width, h }; fixed.push(out[i]); break; }
+          }
+        });
+        return compact(out);
+      }
+      // `pinned` (the tile being moved) stays where it is; the others float up and are pushed down.
+      function compact(list, pinned = -1) {
+        const order = list.map((_, i) => i).sort((a, b) =>
+          a === pinned ? -1 : b === pinned ? 1 : list[a].y - list[b].y || list[a].x - list[b].x);
+        const done = [];
+        for (const i of order) {
+          const l = list[i];
+          if (i !== pinned) while (l.y > 0 && !done.some(j => hits({ ...l, y: l.y - 1 }, list[j]))) l.y--;
+          while (done.some(j => hits(l, list[j]))) l.y++;
+          done.push(i);
+        }
+        return list;
+      }
+      function place(node, l, order) {
+        node.style.setProperty('--c', l.x + 1); node.style.setProperty('--r', l.y + 1);
+        node.style.setProperty('--w', l.w); node.style.setProperty('--h', l.h);
+        node.style.setProperty('--o', (l.y * COLS + l.x) * 1000 + (order || 0));  // CSS order takes whole numbers
+      }
+      const describe = (t, l) => `${t.title || 'Tile'}: column ${l.x + 1}, row ${l.y + 1}, ${l.w} wide, ${l.h} high`;
+      function commit(list) {  // keep the new places in the draft and on the page
+        draft.tiles.forEach((t, i) => { t.layout = { ...list[i] }; delete t.width; });
+        [...document.querySelectorAll('.grid > .tile')].forEach((node, i) => place(node, list[i], i));
+      }
+      // Pointer: drag the title to move, the corner to resize. Keyboard: the ⠿ button.
+      function arrangeable(tile, i, area, grip) {
+        const start = (e, mode) => {
+          if (e.button !== 0 || window.matchMedia('(max-width: 700px)').matches) return;
+          if (mode === 'move' && e.target.closest('.tools')) return;
+          e.preventDefault();
+          const t = draft.tiles[i], from = layouts(), l0 = { ...from[i] };
+          const box = area.getBoundingClientRect(), rect = tile.getBoundingClientRect();
+          const stepX = (box.width - GAP * (COLS - 1)) / COLS + GAP, stepY = ROW + GAP;
+          const min = minSize(t);
+          const ghost = el('div', { class: 'placeholder', 'aria-hidden': 'true' });
+          area.append(ghost);
+          tile.classList.add(mode === 'move' ? 'moving' : 'sizing');
+          tile.setPointerCapture(e.pointerId);
+          let target = l0, list = from;
+          const move = ev => {
+            const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
+            if (mode === 'move') {
+              tile.style.transform = `translate(${dx}px, ${dy}px)`;
+              target = { ...l0, x: clamp(Math.round(l0.x + dx / stepX), 0, COLS - l0.w), y: Math.max(0, Math.round(l0.y + dy / stepY)) };
+            } else {
+              tile.style.width = Math.max(40, rect.width + dx) + 'px';
+              tile.style.height = Math.max(40, rect.height + dy) + 'px';
+              target = { ...l0, w: clamp(Math.round(l0.w + dx / stepX), min.w, COLS - l0.x),
+                h: clamp(Math.round(l0.h + dy / stepY), min.h, MAX_H) };
+            }
+            list = compact(from.map((l, j) => j === i ? { ...target } : { ...l }), i);
+            place(ghost, list[i]);
+            [...area.querySelectorAll(':scope > .tile')].forEach((node, j) => { if (j !== i) place(node, list[j], j); });
+          };
+          const end = () => {
+            tile.removeEventListener('pointermove', move);
+            tile.removeEventListener('pointerup', end);
+            tile.removeEventListener('pointercancel', end);
+            tile.classList.remove('moving', 'sizing');
+            tile.style.transform = tile.style.width = tile.style.height = '';
+            ghost.remove();
+            commit(compact(list.map(l => ({ ...l }))));
+            $('layout-status').textContent = describe(t, draft.tiles[i].layout);
+          };
+          tile.addEventListener('pointermove', move);
+          tile.addEventListener('pointerup', end);
+          tile.addEventListener('pointercancel', end);
+        };
+        tile.querySelector('h3').addEventListener('pointerdown', e => start(e, 'move'));
+        tile.querySelector('.resize').addEventListener('pointerdown', e => { e.stopPropagation(); start(e, 'size'); });
+        grip.addEventListener('keydown', e => {
+          const keys = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+          if (!keys[e.key]) return;
+          e.preventDefault();
+          const [dx, dy] = keys[e.key], t = draft.tiles[i], from = layouts(), l = { ...from[i] }, min = minSize(t);
+          if (e.shiftKey) {
+            l.w = clamp(l.w + dx, min.w, COLS - l.x);
+            l.h = clamp(l.h + dy, min.h, MAX_H);
+          } else {
+            l.x = clamp(l.x + dx, 0, COLS - l.w);
+            l.y = Math.max(0, l.y + dy);
+          }
+          const list = compact(from.map((m, j) => j === i ? l : { ...m }), i);
+          commit(compact(list));
+          $('layout-status').textContent = describe(t, draft.tiles[i].layout);
+        });
+      }
+      return { arrange, compact, place, arrangeable, size };
+    })();
+    const layouts = () => grid.arrange(draft.tiles);
+
     async function draw() {
       document.title = draft.title;
       const parts = [];
       // heading
       if (editing) {
         parts.push(el('div', { class: 'head' }, el('div', {}, el('h2', {}, name ? 'Editing dashboard' : 'New dashboard'),
-          el('p', { class: 'sub' }, 'Add tiles from the model\'s measures. Nothing is kept until you save.')),
+          el('p', { class: 'sub' }, 'Add tiles from the model\'s measures. Drag a tile by its title to move it and by its corner '
+            + 'to resize it; with the keyboard, focus ⠿ and use the arrow keys (with Shift to resize). Nothing is kept until you save.')),
           el('div', { class: 'actions' },
             el('button', { type: 'button', onclick: () => openTile(null) }, 'Add tile'),
             name ? el('button', { type: 'button', class: 'danger', onclick: remove }, 'Delete') : null,
@@ -286,29 +423,34 @@
         onclick: () => { sel = {}; setHash(); draw(); } }, 'Clear filters'));
       if (bar.children.length) parts.push(bar);
       // tiles
-      const grid = el('div', { class: 'grid' + (editing ? ' editing' : '') });
+      const area = el('div', { class: 'grid' + (editing ? ' editing' : '') });
       if (!draft.tiles.length) {
         parts.push(el('p', { class: 'empty' }, editing ? 'No tiles yet. Choose Add tile to put a number or a chart here.'
           : 'This dashboard has no tiles yet.'));
       }
+      const placed = layouts();
       const boxes = draft.tiles.map((t, i) => {
-        const width = t.width || (t.type === 'number' ? 1 : 2);
-        const body = el('div', {}, el('p', { class: 'meta' }, 'Loading…'));
+        const body = el('div', { class: 'body' }, el('p', { class: 'meta' }, 'Loading…'));
+        const title = t.title || [t.measures.join(', '), t.group_by && t.group_by.length ? 'by ' + t.group_by.map(colName).join(', ') : ''].join(' ');
         const tools = el('span', { class: 'tools' },
-          el('button', { type: 'button', class: 'quiet', 'aria-label': 'Move earlier', disabled: i === 0,
-            onclick: () => { draft.tiles.splice(i - 1, 0, draft.tiles.splice(i, 1)[0]); draw(); } }, '↑'),
-          el('button', { type: 'button', class: 'quiet', 'aria-label': 'Move later', disabled: i === draft.tiles.length - 1,
-            onclick: () => { draft.tiles.splice(i + 1, 0, draft.tiles.splice(i, 1)[0]); draw(); } }, '↓'),
           el('button', { type: 'button', class: 'quiet', onclick: () => openTile(i) }, 'Edit'),
           el('button', { type: 'button', class: 'quiet danger', onclick: () => { draft.tiles.splice(i, 1); draw(); } }, 'Remove'));
-        const title = t.title || [t.measures.join(', '), t.group_by && t.group_by.length ? 'by ' + t.group_by.map(colName).join(', ') : ''].join(' ');
-        grid.append(el('section', { class: `tile w${width}`, 'aria-label': title },
-          el('h3', {}, el('span', {}, title), tools),
+        const grip = el('button', { type: 'button', class: 'grip', 'aria-label': `Move or resize ${title}`,
+          'aria-describedby': 'layout-help', title: 'Drag to move. Arrow keys move; Shift and arrow keys resize.' }, '⠿');
+        const tile = el('section', { class: 'tile' + (t.type === 'line' ? ' chart' : ''), 'aria-label': title },
+          el('h3', {}, grip, el('span', {}, title), tools),
           t.filters && t.filters.length ? el('p', { class: 'meta', style: 'margin:-4px 0 8px' }, 'Only ' + t.filters.join(' and ')) : null,
-          body));
+          body, el('span', { class: 'resize', 'aria-hidden': 'true', title: 'Drag to resize' }));
+        grid.place(tile, placed[i], i);
+        if (editing) grid.arrangeable(tile, i, area, grip);
+        area.append(tile);
         return body;
       });
-      parts.push(grid);
+      parts.push(el('p', { id: 'layout-help', class: 'meta', hidden: true },
+        'Arrow keys move the tile one cell; Shift with the arrow keys changes its size.'));
+      parts.push(el('p', { id: 'layout-status', class: 'meta', 'aria-live': 'polite',
+        style: 'position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0)' }));
+      parts.push(area);
       app.replaceChildren(...parts);
       // Slicers filter every tile; a click on a tile filters the others and marks the clicked value.
       const own = t => (t.type === 'number' ? [] : t.group_by || []).filter(g => !inSlicers.has(norm(g)));
@@ -328,7 +470,7 @@
         box.replaceChildren(...cols.map((c, k) => el('div', {},
           el('div', { class: 'big' }, otab.format(r.rows[0] ? r.rows[0][r.columns.indexOf(c)] : null, c.format)),
           cols.length > 1 || t.title ? el('div', { class: 'meta' }, c.name) : null)));
-      } else if (t.type === 'line') otab.line(box, r, pick);
+      } else if (t.type === 'line') otab.line(box, r, { ...pick, fill: true });
       else if (t.type === 'bar') otab.bars(box, r, { ...pick, max: t.limit || 25 });
       else otab.table(box, r, pick);
     }
@@ -385,7 +527,6 @@
       const ord = (t.order_by || [])[0] || '';
       $('t-order').value = !ord ? 'desc' : / desc$/i.test(ord) ? 'desc' : t.measures.includes(ord.replace(/ asc$/i, '')) ? 'asc' : 'column';
       $('t-limit').value = t.limit || '';
-      $('t-width').value = t.width || '';
       $('t-msg').replaceChildren();
       dialog.showModal();
     }
@@ -411,11 +552,13 @@
       if (type === 'line') tile.order_by = [by[0]];
       const limit = parseInt($('t-limit').value, 10);
       if (limit > 0) tile.limit = Math.min(limit, 5000);
-      const width = parseInt($('t-width').value, 10);
-      if (width) tile.width = width;
-      if (editingTile === null) draft.tiles.push(tile);
-      else draft.tiles[editingTile] = { ...draft.tiles[editingTile], ...tile,
-        title: tile.title, group_by: tile.group_by, order_by: tile.order_by, limit: tile.limit, width: tile.width };
+      if (editingTile === null) {
+        // A new tile goes below the others, at the size that suits its kind.
+        const bottom = Math.max(0, ...layouts().map(l => l.y + l.h));
+        tile.layout = { x: 0, y: bottom, ...grid.size(tile) };
+        draft.tiles.push(tile);
+      } else draft.tiles[editingTile] = { ...draft.tiles[editingTile], ...tile,
+        title: tile.title, group_by: tile.group_by, order_by: tile.order_by, limit: tile.limit };
       for (const t of draft.tiles) for (const k of Object.keys(t)) if (t[k] === undefined) delete t[k];
       dialog.close();
       draw();

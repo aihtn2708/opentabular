@@ -73,11 +73,12 @@
     el.classList.add('otab-viz');
     el.replaceChildren(node);
   }
-  function redrawOnResize(el, draw) {
+  function redrawOnResize(el, draw, height = false) {
     if (el._otabObserver) el._otabObserver.disconnect();
-    let width = el.clientWidth;
+    let width = el.clientWidth, tall = el.clientHeight;
     el._otabObserver = new ResizeObserver(() => {
-      if (Math.abs(el.clientWidth - width) > 8) { width = el.clientWidth; draw(); }
+      const wider = Math.abs(el.clientWidth - width) > 8, taller = height && Math.abs(el.clientHeight - tall) > 8;
+      if (wider || taller) { width = el.clientWidth; tall = el.clientHeight; draw(); }
     });
     el._otabObserver.observe(el);
   }
@@ -169,7 +170,9 @@
       return mount(el, h('p', { class: 'otab-note' }, 'A line chart needs one dimension, one measure and two or more rows.'));
     }
     const draw = () => {
-      const W = Math.max(320, el.clientWidth || 640), H = opts.height || 260;
+      // fill: as tall as the element (a dashboard tile), less the legend.
+      const W = Math.max(320, el.clientWidth || 640);
+      const H = opts.fill ? Math.max(120, (el.clientHeight || 260) - (series.length > 1 ? 28 : 0)) : opts.height || 260;
       const m = { t: 12, r: series.length > 1 ? 112 : 20, b: 28, l: 48 };
       const rows = result.rows, n = rows.length;
       const vals = rows.flatMap(r => series.map(c => r[c.i])).filter(v => v !== null);
@@ -244,7 +247,7 @@
       mount(el, h('div', {}, legend, svg));
     };
     draw();
-    redrawOnResize(el, draw);
+    redrawOnResize(el, draw, !!opts.fill);
   }
   function niceStep(raw) {
     const p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;

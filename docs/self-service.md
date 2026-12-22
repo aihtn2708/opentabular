@@ -56,7 +56,7 @@ tiles:
     type: line
     measures: [Total Sales]
     group_by: ["'Date'[Year Month]"]
-    width: 4                   # of 4 columns
+    layout: {x: 0, y: 3, w: 12, h: 7}   # column, row, width, height on a 12-column grid
   - title: Top products
     type: table
     measures: [Total Sales, Gross Margin %]
@@ -65,6 +65,14 @@ tiles:
     limit: 10
     filters: ['Product[Category] = "Bikes"']   # this tile only
 ```
+
+`layout` places a tile on a grid of 12 columns and rows of 40 pixels, counted from 0
+at the top left. In edit mode, drag a tile by its title to move it and by its bottom-right
+corner to resize it; the other tiles make room, and gaps above a tile close up. With the
+keyboard, focus a tile's ⠿ button and use the arrow keys to move it, or Shift and the
+arrow keys to resize it. Saving writes the new layouts. Tiles without a layout, and
+dashboards written with the older `width: 1..4`, are placed in order in the first free
+space. On narrow screens the tiles stack in reading order.
 
 On the page, slicers filter every tile. Clicking a bar, a point or a table row filters the
 other tiles and marks the value in the clicked tile. Selections are kept in the address,
