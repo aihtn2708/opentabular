@@ -10,11 +10,12 @@
       - title: Revenue
         type: number               # number | line | bar | table
         measures: [Total Sales]
+        layout: {x: 0, y: 0, w: 3, h: 3}
       - title: Revenue by month
         type: line
         measures: [Total Sales, Sales LY]
         group_by: ["'Date'[Year Month]"]
-        width: 2                   # of 4 columns; default 1 for numbers, 2 otherwise
+        layout: {x: 3, y: 0, w: 9, h: 7}
       - title: Top products
         type: bar
         measures: [Total Sales]
@@ -22,6 +23,12 @@
         order_by: [Total Sales desc]
         limit: 10
         filters: ['Product[Category] = "Bikes"']
+
+`layout` places a tile on a grid of 12 columns and rows of 40 pixels: `x` and
+`y` are its top-left cell (from 0), `w` and `h` its width and height in cells.
+It is what dragging and resizing in the browser writes. Tiles without one are
+placed in order, in the first free space; tiles that overlap are pushed down.
+(`width: 1..4`, quarters of the page, is still read for older dashboards.)
 
 A dashboard holds no numbers and no SQL: every tile names measures from the
 model, so it shows what the model says, under each viewer's row-level
@@ -42,6 +49,8 @@ from opentabular.engine import CompileError, Query
 TYPES = ("number", "line", "bar", "table")
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 FOLDER = "dashboards"
+COLUMNS = 12  # the layout grid
+MAX_ROWS = 40  # tallest tile, in grid rows
 
 
 class DashboardError(Exception):
@@ -57,7 +66,8 @@ class Tile:
     filters: list[str] = field(default_factory=list)
     order_by: list[str] = field(default_factory=list)
     limit: int | None = None
-    width: int | None = None
+    width: int | None = None  # older dashboards: quarters of the page
+    layout: dict[str, int] | None = None  # x, y, w, h on the grid
 
     def query(self, extra_filters: list[str] | None = None) -> Query:
         return Query(list(self.measures), list(self.group_by), list(self.filters) + list(extra_filters or []),
@@ -70,7 +80,9 @@ class Tile:
                 out[key] = getattr(self, key)
         if self.limit is not None:
             out["limit"] = self.limit
-        if self.width is not None:
+        if self.layout is not None:
+            out["layout"] = _Layout(self.layout)
+        elif self.width is not None:
             out["width"] = self.width
         if self.title is None:
             del out["title"]
@@ -110,6 +122,23 @@ def _strings(value, what: str) -> list[str]:
     return [v.strip() for v in value]
 
 
+def _layout(value, where: str) -> dict[str, int] | None:
+    """A tile's place on the grid: whole numbers, inside the 12 columns."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {"x", "y", "w", "h"}:
+        raise DashboardError(f"{where}: layout needs x, y, w and h, e.g. {{x: 0, y: 0, w: 6, h: 6}}")
+    for key, v in value.items():
+        if not isinstance(v, int) or isinstance(v, bool):
+            raise DashboardError(f"{where}: layout {key} must be a whole number")
+    x, y, w, h = value["x"], value["y"], value["w"], value["h"]
+    if not (0 <= x < COLUMNS and 1 <= w <= COLUMNS and x + w <= COLUMNS):
+        raise DashboardError(f"{where}: layout must fit in {COLUMNS} columns (0 <= x, 1 <= w, x + w <= {COLUMNS})")
+    if not (0 <= y <= 1000 and 1 <= h <= MAX_ROWS):
+        raise DashboardError(f"{where}: layout y must be from 0 to 1000 and h from 1 to {MAX_ROWS}")
+    return {"x": x, "y": y, "w": w, "h": h}
+
+
 def parse(slug: str, spec) -> Dashboard:
     """Build a dashboard from its YAML mapping; raises on a malformed spec."""
     if not _SLUG.match(slug):
@@ -147,7 +176,8 @@ def parse(slug: str, spec) -> Dashboard:
         title_t = t.get("title")
         tiles.append(Tile(kind, measures, str(title_t).strip() if title_t else None, group_by,
                           _strings(t.get("filters"), f"{where}, filters"),
-                          _strings(t.get("order_by"), f"{where}, order_by"), limit, width))
+                          _strings(t.get("order_by"), f"{where}, order_by"), limit, width,
+                          _layout(t.get("layout"), where)))
     desc = spec.get("description")
     return Dashboard(slug, title, str(desc).strip() if desc else None,
                      _strings(spec.get("filters"), f"{slug}, filters"), tiles)
@@ -197,6 +227,17 @@ def check(project, dash: Dashboard) -> list[str]:
     return problems
 
 
+class _Layout(dict):
+    """A tile's layout, written on one line: {x: 0, y: 0, w: 3, h: 3}."""
+
+
+class _Dumper(yaml.SafeDumper):
+    pass
+
+
+_Dumper.add_representer(_Layout, lambda d, v: d.represent_mapping("tag:yaml.org,2002:map", v, flow_style=True))
+
+
 def save(project, slug: str, spec: object, original: str | None = None) -> Dashboard:
     """Write a dashboard after checking that every tile compiles."""
     dash = parse(slug, spec)
@@ -209,7 +250,7 @@ def save(project, slug: str, spec: object, original: str | None = None) -> Dashb
     if path.exists() and slug != original:
         raise DashboardError(f"a dashboard named {slug!r} already exists")
     header = "# Dashboard: tiles name measures from the model. Edit here or in the browser.\n"
-    path.write_text(header + yaml.safe_dump(dash.as_dict(), sort_keys=False, allow_unicode=True, width=100),
+    path.write_text(header + yaml.dump(dash.as_dict(), Dumper=_Dumper, sort_keys=False, allow_unicode=True, width=100),
                     encoding="utf-8")
     if original and original != slug:
         old = d / f"{original}.yml"

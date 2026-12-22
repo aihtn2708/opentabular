@@ -130,3 +130,27 @@ def test_dashboard_api(served):
     assert call(served + "/api/dashboards/small/delete", {})[1] == {"deleted": "small"}
     assert call(served + "/api/dashboards/small")[0] == 400
     assert call(served + "/api/dashboards/..%2Fopentabular/run", {})[0] == 400
+
+
+def test_tile_layouts_are_read_written_and_checked(project):
+    spec = {"title": "Laid out", "tiles": [
+        {"type": "number", "measures": ["Orders"], "layout": {"x": 0, "y": 0, "w": 3, "h": 3}},
+        {"type": "bar", "measures": ["Orders"], "group_by": ["Product[Color]"], "layout": {"x": 3, "y": 0, "w": 9, "h": 7},
+         "width": 2},  # a layout wins over the older width
+        {"type": "number", "measures": ["Customers"], "width": 1},
+    ]}
+    d.save(project, "laid-out", spec)
+    tiles = d.load(project.root, "laid-out").as_dict()["tiles"]
+    assert [t.get("layout") for t in tiles] == [{"x": 0, "y": 0, "w": 3, "h": 3}, {"x": 3, "y": 0, "w": 9, "h": 7}, None]
+    assert "width" not in tiles[1] and tiles[2]["width"] == 1
+    for layout, message in [
+        ({"x": 0, "y": 0, "w": 6}, "needs x, y, w and h"),
+        ({"x": 8, "y": 0, "w": 6, "h": 3}, "fit in 12 columns"),
+        ({"x": 0, "y": 0, "w": 0, "h": 3}, "fit in 12 columns"),
+        ({"x": 0, "y": 0, "w": 6, "h": 41}, "h from 1 to 40"),
+        ({"x": 0, "y": -1, "w": 6, "h": 3}, "y must be from 0"),
+        ({"x": 0.5, "y": 0, "w": 6, "h": 3}, "whole number"),
+        ("big", "needs x, y, w and h"),
+    ]:
+        with pytest.raises(d.DashboardError, match=message):
+            d.parse("x", {"title": "T", "tiles": [{"type": "number", "measures": ["Orders"], "layout": layout}]})
